@@ -526,9 +526,11 @@ impl Switchboard {
         let Ok(wire) = self.authorize(sender, receptacle, WireMode::Send) else { return false };
         let Approver::Policy(grant) = wire.grant.local else { return false };
         let Some(rules) = self.rules_now() else { return false };
-        rules.rules.iter().find(|r| r.id == grant.id()).is_some_and(|r| {
-            matches!((&r.from, &r.to), (marv_kernel::Subject::Agent(_), marv_kernel::Subject::Agent(_)))
-        })
+        rules
+            .rules
+            .iter()
+            .find(|r| r.id == grant.id())
+            .is_some_and(|r| matches!((&r.from, &r.to), (marv_kernel::Subject::Agent(_), marv_kernel::Subject::Agent(_))))
     }
 
     /// The door's `marv/info` of the Marv whose main inbox is `receptacle`, when it answers as itself (as

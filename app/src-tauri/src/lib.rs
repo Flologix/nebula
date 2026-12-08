@@ -3319,12 +3319,18 @@ async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) ->
         .and_then(|rest| rest.strip_suffix(".agent.parent.inbox"))
         .ok_or("Only a message to another chat can be allowed always.")?;
     let names = chat_names(&desktop);
-    let other = names.iter().find(|(_, n)| n == name).map(|(cid, _)| cid.clone()).ok_or("That chat isn't one of yours on this computer.")?;
+    let other = names
+        .iter()
+        .find(|(_, n)| n == name)
+        .map(|(cid, _)| cid.clone())
+        .ok_or("That chat isn't one of yours on this computer.")?;
     if other == id {
         return Err("A chat can't be paired with itself.".into());
     }
     let chats = desktop.chats();
-    let title = |cid: &str| chats.iter().find(|c| c.id == cid).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a chat".into());
+    let title = |cid: &str| {
+        chats.iter().find(|c| c.id == cid).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a chat".into())
+    };
     let agent = |cid: &str| marv_kernel::AgentId::new(cid).ok_or_else(|| format!("\"{cid}\" isn't a chat id"));
     let rule = marv_kernel::NewRule {
         from: marv_kernel::Subject::Agent(agent(&id)?),
