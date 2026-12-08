@@ -79,9 +79,9 @@ export function Sidebar({
   const [open, setOpen] = useState<Set<string>>(new Set([""]));
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Editing>(null);
-  // A chat's right-click menu (where it opened), and the chat being renamed in place. A new name is only its title:
-  // its id, and so its mesh name and wires, stay.
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  // A chat's right-click menu, or a folder's ⋯ menu (where it opened), and the chat being renamed in place. A new name
+  // is only its title: its id, and so its mesh name and wires, stay.
+  const [menu, setMenu] = useState<({ id: string } | { folder: string; name: string }) & { x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   useEffect(() => {
     if (!menu) return;
@@ -443,18 +443,25 @@ export function Sidebar({
             <button className="icon-btn" title={`New team in ${name}: chats that work together, each with a role`} onClick={() => onNewTeam(rel)}>
               <Icon name="team" size={12} />
             </button>
-            <button className="icon-btn" title="New folder inside" onClick={() => (setOpen((o) => new Set(o).add(rel)), void load(rel), setEditing({ mode: "new", parent: rel }))}>
-              <Icon name="folder" size={12} />
-            </button>
-            {!top && (
-              <>
-                <button className="icon-btn" title="Rename" onClick={() => setEditing({ mode: "rename", rel, name })}>
-                  <Icon name="pencil" size={12} />
-                </button>
-                <button className="icon-btn danger" title="Move to trash" onClick={() => void remove(rel)}>
-                  <Icon name="trash" size={12} />
-                </button>
-              </>
+            {top ? (
+              <button className="icon-btn" title="New folder inside" onClick={() => (setOpen((o) => new Set(o).add(rel)), void load(rel), setEditing({ mode: "new", parent: rel }))}>
+                <Icon name="folder" size={12} />
+              </button>
+            ) : (
+              // New folder, rename and trash in a menu: five icons didn't fit a nested row (the trash ended up under the
+              // sidebar's edge), and the menu's wide rows are easier to hit than a 20px icon.
+              <button
+                className="icon-btn"
+                title="More: new folder, rename, move to trash"
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const box = e.currentTarget.getBoundingClientRect();
+                  setMenu({ folder: rel, name, x: Math.max(8, box.right - 160), y: box.bottom + 4 });
+                }}
+              >
+                <Icon name="more" size={14} />
+              </button>
             )}
           </span>
         </div>
@@ -518,9 +525,32 @@ export function Sidebar({
       </div>
       {menu && (
         <div className="context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
-          <button role="menuitem" onClick={() => (setRenaming(menu.id), setMenu(null))}>
-            <Icon name="pencil" size={12} /> Rename
-          </button>
+          {"id" in menu ? (
+            <button role="menuitem" onClick={() => (setRenaming(menu.id), setMenu(null))}>
+              <Icon name="pencil" size={12} /> Rename
+            </button>
+          ) : (
+            <>
+              <button
+                role="menuitem"
+                onClick={() => {
+                  const rel = menu.folder;
+                  setMenu(null);
+                  setOpen((o) => new Set(o).add(rel));
+                  void load(rel);
+                  setEditing({ mode: "new", parent: rel });
+                }}
+              >
+                <Icon name="folder" size={12} /> New folder inside
+              </button>
+              <button role="menuitem" onClick={() => (setEditing({ mode: "rename", rel: menu.folder, name: menu.name }), setMenu(null))}>
+                <Icon name="pencil" size={12} /> Rename
+              </button>
+              <button role="menuitem" className="danger" onClick={() => (setMenu(null), void remove(menu.folder))}>
+                <Icon name="trash" size={12} /> Move to trash
+              </button>
+            </>
+          )}
         </div>
       )}
     </aside>

@@ -2452,6 +2452,10 @@ button.space {
   background: var(--bg-2);
 }
 
+.context-menu button.danger:hover {
+  color: var(--red);
+}
+
 .nav-rename {
   flex: 1;
   min-width: 0;
@@ -4359,6 +4363,7 @@ button.space {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 6px 6px 8px;
 }
 
@@ -4529,7 +4534,26 @@ button.space {
 
 .nav-actions {
   display: none;
-  gap: 1px;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+
+/* A bit bigger than elsewhere: the sidebar's actions sit close together. */
+.nav-actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+/* Delete apart from the rest, so it isn't hit on the way to another. */
+.nav-actions .icon-btn.danger {
+  margin-left: 4px;
+}
+
+/* While its actions show, a row's name gives up its room first (ellipsis), never the actions. */
+.nav-row:hover .nav-name,
+.nav-row.selected .nav-name {
+  min-width: 0;
 }
 
 .nav-row:hover .nav-actions,
@@ -4546,8 +4570,8 @@ button.space {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 4px 10px;
-  padding-left: 10px;
+  margin: 1px 0 4px 8px;
+  padding-left: 6px;
   border-left: 1px solid var(--ui-2);
 }
 
