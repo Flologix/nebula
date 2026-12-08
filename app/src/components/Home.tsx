@@ -1,6 +1,7 @@
 import { type Away, type ChatRecord, type LiveChat } from "../lib/backend";
 import { harnessTitle } from "../lib/harness";
-import { type Need, type Place, chatTone, greeting } from "../lib/places";
+import { ago } from "../lib/format";
+import { type Need, type Place, chatTone, greeting, homeChats as sortHome, lastActive } from "../lib/places";
 import { awayText } from "./Activity";
 import { ToneMarv } from "./Martian";
 
@@ -9,6 +10,8 @@ import { ToneMarv } from "./Martian";
  * each with Open, the Home chats (a chat for anything on this computer, in the home folder), and your recent chats in
  * every folder, with "while you were away" in one line (runtime-kernel §20.3: the kernel's counts, never a message's
  * words). The kernel's own log stays out of it: names and hops were the machine's view, not the person's.
+ * Live chats (home or folder) lead the list under "Live now", so a running chat is one click away; the rest are
+ * ordered by when they were last active, not when they started.
  */
 export function Home({
   needs,
@@ -21,6 +24,7 @@ export function Home({
   homeChats,
   recent,
   live,
+  touched,
   onNewHomeChat,
 }: {
   needs: Need[];
@@ -36,13 +40,32 @@ export function Home({
   /** The chats in folders, any order: the newest are shown. */
   recent: ChatRecord[];
   live: LiveChat[];
+  /** When each chat was last seen working or opened, in seconds (App keeps it). */
+  touched: Record<string, number>;
   /** A new Home chat (its draft, in Folders). */
   onNewHomeChat: () => void;
 }) {
   const summary = [`${running} running`, `${needs.length} need${needs.length === 1 ? "s" : ""} you`];
   if (todayUsd !== null) summary.push(`today $${todayUsd.toFixed(2)}${capUsd !== null ? ` of $${capUsd.toFixed(2)}` : ""}`);
   const folderOf = (c: ChatRecord) => c.folder.split(/[\\/]/).filter(Boolean).pop() ?? c.folder;
-  const shown = [...recent].sort((a, b) => b.created - a.created).slice(0, 8);
+  const folders = sortHome(recent, live, touched);
+  const home = sortHome(homeChats, live, touched);
+  const liveNow = sortHome([...home.live, ...folders.live], live, touched).live;
+  const shown = folders.recent.slice(0, 8);
+  const row = (c: ChatRecord, where: string) => {
+    const { tone, word } = chatTone(live.find((l) => l.id === c.id));
+    return (
+      <button key={c.id} className="chat-row" onClick={() => onOpenChat(c.id)} title={word}>
+        <ToneMarv tone={tone} />
+        <span className="title">{c.title}</span>
+        <span className="faint small">
+          {where ? `${where} · ` : ""}
+          {tone === "off" || tone === "sleeping" ? ago(lastActive(c, touched)) : word}
+        </span>
+      </button>
+    );
+  };
+  const whereOf = (c: ChatRecord) => (homeChats.includes(c) ? "Home" : `${folderOf(c)} · ${harnessTitle(c.harness)}`);
 
   return (
     <main className="place home" aria-label="Home">
@@ -56,23 +79,14 @@ export function Home({
             <span className="muted">Ask Marv anything on this computer…</span>
             <span className="btn primary">New chat</span>
           </button>
-          {homeChats.length > 0 && (
-            <div className="home-recent">
-              {[...homeChats]
-                .sort((a, b) => b.created - a.created)
-                .slice(0, 5)
-                .map((c) => {
-                  const { tone, word } = chatTone(live.find((l) => l.id === c.id));
-                  return (
-                    <button key={c.id} className="chat-row" onClick={() => onOpenChat(c.id)} title={word}>
-                      <ToneMarv tone={tone} />
-                      <span className="title">{c.title}</span>
-                    </button>
-                  );
-                })}
-            </div>
-          )}
+          {home.recent.length > 0 && <div className="home-recent">{home.recent.slice(0, 5).map((c) => row(c, ""))}</div>}
         </section>
+        {liveNow.length > 0 && (
+          <section>
+            <h2 className="place-h">Live now</h2>
+            <div className="home-recent">{liveNow.map((c) => row(c, whereOf(c)))}</div>
+          </section>
+        )}
         <section>
           <h2 className="place-h needs">Needs you</h2>
           {needs.length === 0 && <p className="faint place-empty">Nothing needs you.</p>}
@@ -90,21 +104,8 @@ export function Home({
         <section>
           <h2 className="place-h">{away ? "While you were away" : "Recent chats"}</h2>
           {away && <p className="away-sum">{awayText(away)}</p>}
-          {shown.length === 0 && <p className="faint place-empty">No chats in your folders yet.</p>}
-          <div className="home-recent">
-            {shown.map((c) => {
-              const { tone, word } = chatTone(live.find((l) => l.id === c.id));
-              return (
-                <button key={c.id} className="chat-row" onClick={() => onOpenChat(c.id)} title={word}>
-                  <ToneMarv tone={tone} />
-                  <span className="title">{c.title}</span>
-                  <span className="faint small">
-                    {folderOf(c)} · {harnessTitle(c.harness)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {shown.length === 0 && folders.live.length === 0 && <p className="faint place-empty">No chats in your folders yet.</p>}
+          <div className="home-recent">{shown.map((c) => row(c, whereOf(c)))}</div>
         </section>
       </div>
     </main>

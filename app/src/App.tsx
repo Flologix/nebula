@@ -200,14 +200,36 @@ function Desktop() {
 
   useEffect(() => keep("marv-folder", folder), [folder]);
 
+  // When each chat was last seen working or opened (seconds), for Home's order: the chat list only knows when a chat
+  // started. Stamped at most once a minute per chat, so the 2-second poll doesn't re-render Home or rewrite storage.
+  const [touched, setTouched] = useState<Record<string, number>>(() => stored("marv-chat-touched", {}));
+  const touch = useCallback((ids: string[]) => {
+    const now = Math.floor(Date.now() / 1000);
+    setTouched((prev) => {
+      const fresh = ids.filter((id) => now - (prev[id] ?? 0) >= 60);
+      if (fresh.length === 0) return prev;
+      const next = { ...prev, ...Object.fromEntries(fresh.map((id) => [id, now])) };
+      keep("marv-chat-touched", next);
+      return next;
+    });
+  }, []);
+  const shownChat = useRef(chatId);
+  useEffect(() => {
+    shownChat.current = chatId;
+  }, [chatId]);
   // The running chats (#155): the sidebar marks them, Home counts the ones waiting for you.
   const [live, setLive] = useState<LiveChat[]>([]);
   useEffect(() => {
-    const poll = () => desktop.liveChats().then(setLive, () => {});
+    const poll = () =>
+      desktop.liveChats().then((list) => {
+        setLive(list);
+        touch([...list.filter((l) => l.busy || l.waiting > 0).map((l) => l.id), ...(shownChat.current ? [shownChat.current] : [])]);
+      }, () => {});
     void poll();
     const timer = setInterval(poll, 2000);
     return () => clearInterval(timer);
-  }, []);
+  }, [touch]);
+
 
   // Grants and budgets: what needs you besides approvals, and today's spend in the bar.
   const [grants, setGrants] = useState<ChatGrant[]>([]);
@@ -675,6 +697,7 @@ function Desktop() {
           homeChats={chats.filter((c) => isHomeChat(c, info.home))}
           recent={chats.filter((c) => !isHomeChat(c, info.home))}
           live={live}
+          touched={touched}
           onNewHomeChat={newHomeChat}
         />
       )}

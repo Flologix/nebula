@@ -142,6 +142,25 @@ export function goneFolderChats<C extends ChatRecord>(groups: ChatGroup<C>[], re
     .flatMap((g) => g.chats);
 }
 
+/** When a chat last did something, in seconds: the latest of its start and when it was last seen working or opened. */
+export const lastActive = (chat: ChatRecord, touched: Record<string, number>) => Math.max(chat.created, touched[chat.id] ?? 0);
+
+const LIVE_ORDER: Tone[] = ["waiting", "working", "paused", "idle"];
+
+/**
+ * Home's chats: the live ones first (loaded: needing you, then working, paused, idle), so a running chat is one click
+ * away however long ago it started; then the rest, the most recently active first. Asleep chats count as recent: their
+ * session is unloaded. Sorting by start time alone hid a long-running chat behind newer ones nobody was using.
+ */
+export function homeChats<C extends ChatRecord>(chats: C[], live: LiveChat[], touched: Record<string, number>): { live: C[]; recent: C[] } {
+  const rank = (c: C) => LIVE_ORDER.indexOf(chatTone(live.find((l) => l.id === c.id)).tone);
+  const newest = (a: C, b: C) => lastActive(b, touched) - lastActive(a, touched);
+  return {
+    live: chats.filter((c) => rank(c) >= 0).sort((a, b) => rank(a) - rank(b) || newest(a, b)),
+    recent: chats.filter((c) => rank(c) < 0).sort(newest),
+  };
+}
+
 /** Something on Home's "Needs you" list: Open goes to the chat, or to a place. */
 export interface Need {
   key: string;

@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BudgetView, type ChatGrant, type ChatRecord, type LiveChat, type WriteMark, chatTone, dockFor, goneFolderChats, greeting, groupChats, isHomeChat, isPlace, markFor, needsYou, relUnder, samePath, turnEnded } from "./places.ts";
+import { type BudgetView, type ChatGrant, type ChatRecord, type LiveChat, type WriteMark, chatTone, dockFor, goneFolderChats, greeting, groupChats, homeChats, isHomeChat, isPlace, markFor, needsYou, relUnder, samePath, turnEnded } from "./places.ts";
 
 const chat = (id: string, folder: string, created = 1, title = id): ChatRecord => ({ id, folder, title, created });
 const live = (id: string, more: Partial<LiveChat> = {}): LiveChat => ({ id, busy: false, waiting: 0, asleep: false, cantWake: null, paused: false, ...more });
@@ -98,4 +98,12 @@ test("a turn has ended only when a busy chat stops being busy", () => {
   assert.equal(turnEnded(false, true), false);
   assert.equal(turnEnded(undefined, false), false, "the first look isn't a turn's end");
   assert.equal(turnEnded(true, undefined), false, "a chat that's gone from the list isn't either");
+});
+
+test("Home lists live chats first (needs you, working, paused, idle), then the rest by last activity", () => {
+  const chats = [chat("old-busy", "/w", 1), chat("new-idle", "/w", 50), chat("waits", "/w", 5), chat("asleep", "/w", 40), chat("off", "/w", 30), chat("touched", "/w", 2), chat("paused", "/w", 3)];
+  const lives = [live("old-busy", { busy: true }), live("new-idle"), live("waits", { waiting: 1 }), live("asleep", { asleep: true }), live("paused", { paused: true })];
+  const { live: up, recent } = homeChats(chats, lives, { touched: 100 });
+  assert.deepEqual(up.map((c) => c.id), ["waits", "old-busy", "paused", "new-idle"]);
+  assert.deepEqual(recent.map((c) => c.id), ["touched", "asleep", "off"]);
 });
