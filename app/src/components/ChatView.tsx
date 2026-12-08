@@ -29,6 +29,7 @@ import { TermView, forgetTerm } from "./TermView";
 import { say } from "../lib/dialog";
 import { LINUX } from "../lib/platform";
 import { allowanceText, isAllowanceError, nextReset } from "../lib/plan";
+import { wirePairTarget } from "../lib/transcript";
 
 // Voxtype's key is the Omarchy desktop's: named only where it exists.
 const DICTATE_KEY = LINUX ? " (Super+Ctrl+X)" : "";
@@ -360,6 +361,7 @@ export function ChatView({
                   key={i}
                   item={item}
                   onAnswer={chat.answer}
+                  chatId={isDesktop ? chatId : null}
                   onOpenSettings={onOpenSettings}
                   choices={
                     i === liveAt
@@ -616,7 +618,7 @@ function ChatTerminal({ chat, chatId }: { chat: Chat; chatId: string }) {
       {(cards.length > 0 || mail.length > 0 || mailError || error) && (
         <div className="chat-term-cards">
           {cards.map((item, i) => (
-            <ItemView key={i} item={item} onAnswer={chat.answer} />
+            <ItemView key={i} item={item} onAnswer={chat.answer} chatId={chatId} />
           ))}
           {mail.length > 0 && (
             // A message on a wire that doesn't wake this chat: it waits for the person, who'd otherwise never know.
@@ -742,9 +744,12 @@ function ItemView({
   onAnswer,
   onOpenSettings,
   choices,
+  chatId,
 }: {
   item: Item;
   onAnswer: (id: number, d: Answer) => void;
+  /** The desktop chat it's in: a wire prompt can then offer "Always between these chats". */
+  chatId?: string | null;
   onOpenSettings?: () => void;
   choices?: ItemChoices;
 }) {
@@ -788,7 +793,7 @@ function ItemView({
         </details>
       );
     case "approval":
-      return <Approval request={item.request} decision={item.decision} reason={item.reason} restored={item.restored} onAnswer={onAnswer} />;
+      return <Approval request={item.request} decision={item.decision} reason={item.reason} restored={item.restored} onAnswer={onAnswer} chatId={chatId} />;
     case "mail":
       return null;
     case "notice":
@@ -816,6 +821,7 @@ function Approval({
   reason,
   restored,
   onAnswer,
+  chatId,
 }: {
   request: ApprovalRequest;
   decision?: string;
@@ -823,10 +829,15 @@ function Approval({
   /** From the saved transcript, not yet known to still wait: no buttons until the session says. */
   restored?: boolean;
   onAnswer: (id: number, d: Answer) => void;
+  chatId?: string | null;
 }) {
   // #185: "Decline and say why" opens a one-line reason; the turn goes on with it. Only for a model's call
   // (`reason`): the engine says which.
   const [why, setWhy] = useState<string | null>(null);
+  // A main agent's send to another chat over a new wire: "Always between these chats" makes the person's rule for the
+  // pair first (on this click, in the desktop), then answers yes, so the wire is the rule's and later messages ask nothing.
+  const pairTo = chatId ? wirePairTarget(r) : null;
+  const [pairError, setPairError] = useState<string | null>(null);
   if (decision || restored) {
     // "expired": the session that asked ended first (Marv restarted), so there's nothing left to answer.
     const idle = !decision || decision === "expired";
@@ -879,6 +890,15 @@ function Approval({
             Allow {r.scope} for this chat
           </button>
         )}
+        {pairTo && chatId && (
+          <button
+            className="btn"
+            title="These two chats may message each other from now on without asking, both ways (Teams › Advanced revokes it)"
+            onClick={() => desktop.allowChatPair(chatId, pairTo).then(() => onAnswer(r.id, "yes"), (e) => setPairError(String(e)))}
+          >
+            Always between these chats
+          </button>
+        )}
         <button className="btn plain" onClick={() => onAnswer(r.id, "no")}>
           Decline
         </button>
@@ -888,6 +908,7 @@ function Approval({
           </button>
         )}
       </div>
+      {pairError && <div className="warning">{pairError}</div>}
       {why !== null && (
         <form
           className="why"

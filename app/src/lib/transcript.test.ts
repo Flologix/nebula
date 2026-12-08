@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Item, apply, restore, settle } from "./transcript.ts";
+import { type Item, apply, restore, settle, wirePairTarget } from "./transcript.ts";
 
 const ask = (id: number, command = "git commit") => ({ type: "approval", id, tool: "bash", label: command, title: "Run a command", command, scope: "this exact command", once: false });
 const done = (id: number, decision: string) => ({ type: "approval_done", id, decision });
@@ -90,4 +90,13 @@ test("#201: tool_progress shows on a running tool card, and tool_end replaces it
   // Late, or for a card that isn't there: nothing changes.
   assert.equal(apply(ended, { type: "tool_progress", id: "c1", line: "late" } as { type: string }), ended);
   assert.equal(apply(ended, { type: "tool_progress", id: "c9", line: "x" } as { type: string }), ended);
+});
+
+test("a wire prompt offers \"Always between these chats\" only for the main agent's send to another chat", () => {
+  const card = (tool: string, scope: string, agent: string | null = null) => ({ tool, scope, agent });
+  assert.equal(wirePairTarget(card("mesh_wire_call", "parent -> peer.scdrone-003ef8cd.agent.parent.inbox")), "peer.scdrone-003ef8cd.agent.parent.inbox");
+  assert.equal(wirePairTarget(card("mesh_wire_call", "worker-1 -> peer.x-1.agent.parent.inbox", "worker-1")), null);
+  assert.equal(wirePairTarget(card("mesh_wire_call", "parent -> herdr.pane.3.send")), null);
+  assert.equal(wirePairTarget(card("mesh_wire", "parent -> peer.x-1.agent.parent.inbox")), null);
+  assert.equal(wirePairTarget(card("bash", "parent -> peer.x-1.agent.parent.inbox")), null);
 });

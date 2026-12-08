@@ -306,21 +306,20 @@ impl Drop for Marv {
 }
 
 fn marv(name: &str, dir: &Path, folder: &Path, answer: Decision) -> Marv {
+    marv_as(name, dir, folder, None, answer)
+}
+
+/// [`marv`] as a desktop chat: its door and identity name chat `chat`.
+fn marv_as(name: &str, dir: &Path, folder: &Path, chat: Option<&str>, answer: Decision) -> Marv {
     let (mesh, runtime, cancel) = named(name, &format!("{name}-rt"));
     mesh.plug(parent_id()).unwrap();
     let person = Recorder::new(answer);
     let wires = wire_approver(None, Some(&(person.clone() as Arc<dyn marv_tools::Approver>))).unwrap();
-    let info = DoorInfo { cwd: folder.to_path_buf(), pane: None, chat: None };
+    let info = DoorInfo { cwd: folder.to_path_buf(), pane: None, chat: chat.map(str::to_string) };
     let door = open_door(mesh.clone(), dir, info, Arc::new(DoorWires(wires))).unwrap();
-    mesh.set_identity(
-        parent_id(),
-        marv_kernel::AgentRef {
-            id: None,
-            mesh_name: name.into(),
-            folder: folder.to_path_buf(),
-            kind: marv_kernel::AgentKind::Terminal,
-        },
-    );
+    let id = chat.and_then(marv_kernel::AgentId::new);
+    let kind = if id.is_some() { marv_kernel::AgentKind::Chat } else { marv_kernel::AgentKind::Terminal };
+    mesh.set_identity(parent_id(), marv_kernel::AgentRef { id, mesh_name: name.into(), folder: folder.to_path_buf(), kind });
     Marv { mesh, person, _door: door, _runtime: runtime, cancel }
 }
 
@@ -718,8 +717,8 @@ fn now_ms() -> u64 {
 
 /// **Only the person's own tools make a rule** (§6.4: a model, a mesh message, yolo or a project's config can't make
 /// or widen one). A rule is a `marv_kernel::NewRule` written to the user's own file; outside marv-kernel, product code
-/// builds one in exactly three places: the desktop's Mesh panel and New team (`allow_folder`/`start_team`, Tauri
-/// commands the page calls on the person's click), `marv mesh allow` (written only after a y at a terminal,
+/// builds one in exactly three places: the desktop's Mesh panel, New team and a wire prompt's "Always between these
+/// chats" (`allow_folder`/`start_team`/`allow_chat_pair`, Tauri commands the page calls on the person's click), `marv mesh allow` (written only after a y at a terminal,
 /// `mesh_cmd::allow_with`, tested there) and `marv team start` (the same y, `team_cmd::start_with`, tested there). No tool, no mesh or radio handler, no config loader builds one, and the rules file lives in the config
 /// folder every sandbox hides.
 ///
@@ -1040,6 +1039,69 @@ async fn a_teams_wires_wake_past_the_hop_stop_within_a_budget_and_a_dropped_wake
         assert!(!out.result.output.contains("won't wake"), "{}", out.result.output);
         assert!(wake_check_as(&beta.mesh, &mut limit, now_ms(), MeshWake::Rules).wake.is_some());
     }
+}
+
+/// **A chat pair's rule ("Always between these chats") covers those two chats only, asks nothing and wakes on the
+/// team budget.** The person's click on a wire prompt makes a mutual send rule naming one chat at each end (desktop
+/// `allow_chat_pair`). Under it alpha's `mesh_send` to beta runs without asking (alpha's person would say no), and
+/// beta wakes for it even at hop 2, as a team's mail does, so the two chats can reply to each other; gamma, in no rule,
+/// still asks its person (no) and nothing reaches beta. The chats are in unrelated folders: no folder rule is involved.
+///
+/// Proven: dropped `wire_rule_is_chat_pair` from `wake_check_as`'s `team` → beta didn't wake at hop 2; made
+/// `Subject::Agent::covers` match any chat → gamma's send went through.
+#[tokio::test]
+async fn a_chat_pairs_rule_covers_only_that_pair_asks_nothing_and_wakes_on_the_team_budget() {
+    use marv_session::config::MeshWake;
+    use marv_session::mesh::wake_check_as;
+
+    let home = TempDir::new("pair-home");
+    let doors = TempDir::new("pair");
+    let dir = doors.path().join("mesh");
+    let (a, b, g) = ("aaaaaaaa-0001", "bbbbbbbb-0002", "cccccccc-0003");
+    let alpha = marv_as("alpha", &dir, &home.path().join("Projects/api"), Some(a), Decision::No);
+    let beta = marv_as("beta", &dir, &home.path().join("Other/web"), Some(b), Decision::No);
+    let gamma = marv_as("gamma", &dir, &home.path().join("Projects/api"), Some(g), Decision::No);
+    let store = marv_kernel::PolicyStore::new(&home.path().join(".marv"), home.path()).unwrap();
+    let chat = |id: &str| marv_kernel::Subject::Agent(marv_kernel::AgentId::new(id).unwrap());
+    store
+        .add(marv_kernel::NewRule {
+            from: chat(a),
+            to: chat(b),
+            mode: marv_kernel::Mode::Send,
+            mutual: true,
+            expires_at_ms: None,
+            by: marv_kernel::RuleBy::Desktop,
+            created_at_ms: 1,
+            label: "api and web message each other".into(),
+        })
+        .await
+        .unwrap();
+    for m in [&alpha, &beta, &gamma] {
+        m.mesh.set_rules(Arc::new(marv_kernel::FileRules::new(store.clone())));
+    }
+    let send = mesh_call("mesh_send", serde_json::json!({"receptacle": "peer.beta.agent.parent.inbox", "text": "hi"}));
+
+    let plug = alpha.mesh.plug(parent_id()).unwrap();
+    let hop = Arc::new(TurnHop::default());
+    alpha.mesh.set_turn_hop(parent_id(), hop.clone());
+    hop.set(2);
+    let tools = mesh_tools(&plug, &alpha.mesh, &alpha.person);
+    let mut ctx = marv_tools::ToolContext::new(std::env::temp_dir());
+    ctx.approver = Some(alpha.person.clone());
+    let out = marv_tools::run_tool(&send, &ctx, &tools).await;
+    assert!(!out.result.output.contains("won't wake"), "{}", out.result.output);
+    assert!(alpha.person.requests().is_empty(), "the pair's rule asks nothing: {:?}", alpha.person.requests().len());
+    let mut limit = WakeLimit::default();
+    assert!(wake_check_as(&beta.mesh, &mut limit, now_ms(), MeshWake::Rules).wake.is_some(), "a pair's hop-2 mail wakes");
+    assert_eq!(beta.mesh.drain_inbox(&parent_id()).len(), 1);
+
+    let plug = gamma.mesh.plug(parent_id()).unwrap();
+    let tools = mesh_tools(&plug, &gamma.mesh, &gamma.person);
+    let mut ctx = marv_tools::ToolContext::new(std::env::temp_dir());
+    ctx.approver = Some(gamma.person.clone());
+    marv_tools::run_tool(&send, &ctx, &tools).await;
+    assert!(!gamma.person.requests().is_empty(), "outside the pair, the wire prompt asks");
+    assert!(beta.mesh.drain_inbox(&parent_id()).is_empty(), "gamma's no: nothing reached beta");
 }
 
 /// **`mesh_list` says which Marvs a rule covers, and saying so grants nothing** (runtime-kernel live UX). An agent

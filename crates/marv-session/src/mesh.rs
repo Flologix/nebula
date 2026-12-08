@@ -956,7 +956,8 @@ pub fn wake_check_as(mesh: &Switchboard, limit: &mut WakeLimit, now_ms: u64, wak
             rounds_out: m.rounds_out,
             report: m.report,
             team: wire.grant.local.is_policy()
-                && mesh.wire_rule_label(&by_sender, &by_receptacle).is_some_and(|label| is_team_label(&label)),
+                && (mesh.wire_rule_label(&by_sender, &by_receptacle).is_some_and(|label| is_team_label(&label))
+                    || mesh.wire_rule_is_chat_pair(&by_sender, &by_receptacle)),
         })
     });
     let check = decide_wake_as(unread, limit, now_ms, wake);
@@ -1264,12 +1265,14 @@ impl MeshTool {
         ctx.taint.read_confined_to(team.as_deref())
     }
 
-    /// Whether a `mesh_send` goes to another Marv over a team's wire ([`is_team_label`]): the team's wake budget
-    /// ([`TEAM_WAKES_PER_HOUR`]) stands in for the hop and rounds stops there.
+    /// Whether a `mesh_send` goes to another Marv over a team's wire ([`is_team_label`]) or a chat pair's
+    /// ([`marv_mesh::Switchboard::wire_rule_is_chat_pair`]): the team's wake budget ([`TEAM_WAKES_PER_HOUR`]) stands in
+    /// for the hop and rounds stops there.
     fn team_send(&self, input: &serde_json::Map<String, Value>) -> bool {
         let Some((receptacle, WireMode::Send)) = self.target(input) else { return false };
         self.own_marvs_send(input)
-            && self.mesh.wire_rule_label(&self.plug, &receptacle).is_some_and(|label| is_team_label(&label))
+            && (self.mesh.wire_rule_label(&self.plug, &receptacle).is_some_and(|label| is_team_label(&label))
+                || self.mesh.wire_rule_is_chat_pair(&self.plug, &receptacle))
     }
 
     /// The rounds its turn used, when a `mesh_send` just sent won't wake its reader for it (runtime-kernel live UX): a
@@ -1565,8 +1568,13 @@ impl Tool for MeshTool {
             // Marv's error. #201: granting a wire to another Marv waits for that Marv's person, who may be away. A stop
             // ends that wait too (dropping it hangs up on the far door, which withdraws its prompt): no, and the
             // registry reads the stop as an interrupt.
+            // The person's "Always between these chats" made a rule before it answered yes: the wire is that rule's
+            // (it wakes as a rule's wire does), not a hand-granted one.
             CallWire::Granted(by) => tokio::select! {
-                granted = self.grant(request, by, ctx) => {
+                granted = async {
+                    let by = self.mesh.rule_for(&request).await.unwrap_or(by);
+                    self.grant(request, by, ctx).await
+                } => {
                     if let Err(err) = granted {
                         let id = ctx.call_id.clone().unwrap_or_default();
                         self.failed_grants.lock().unwrap_or_else(|e| e.into_inner()).insert(id, err);

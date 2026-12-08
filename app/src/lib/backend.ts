@@ -843,6 +843,9 @@ export const desktop = {
   allowFolder: (rel: string, lasts: string, keepWorking: boolean, read = false, worktrees = true) =>
     invoke<MeshRules>("allow_folder", { rel, lasts, keepWorking, read, worktrees }),
   revokeRule: (id: number) => invoke<MeshRules>("revoke_rule", { id }),
+  /** A wire prompt's "Always between these chats": chat `id` and the chat whose inbox is `to` message each other
+   * without asking (a rule for that pair, until revoked), made before the card answers yes. */
+  allowChatPair: (id: string, to: string) => invoke<void>("allow_chat_pair", { id, to }),
   /** Runtime-kernel §19: a rule's team board (~/.marv/mesh/boards/<rule>.json); your post (as you) and your Clear. */
   /** Several rules' boards as one (a team in worktrees has one per pair of its folders); your post goes to each. */
   board: (rules: number[]) => invoke<Board>("board", { rules }),

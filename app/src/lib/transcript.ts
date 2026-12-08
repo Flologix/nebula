@@ -235,3 +235,14 @@ export function settle(items: Item[], waiting: readonly number[]): Item[] {
     return card.decision || waiting.includes(card.request.id) ? card : { ...card, decision: "expired" };
   });
 }
+
+/**
+ * The other chat's main inbox a wire prompt asks to send to (`peer.<mesh name>.agent.parent.inbox`), when the card is
+ * the main agent's `mesh_send` over a new wire to another Marv: the card can then offer "Always between these chats".
+ * From the card's scope (`parent -> <receptacle>`); none for a worker's, a call's or a pane's.
+ */
+export function wirePairTarget(r: { tool: string; scope: string; agent?: string | null }): string | null {
+  if (r.tool !== "mesh_wire_call" || r.agent) return null;
+  const to = r.scope.split(" -> ")[1]?.trim() ?? "";
+  return /^peer\.[^\s]+\.agent\.parent\.inbox$/.test(to) ? to : null;
+}

@@ -519,6 +519,18 @@ impl Switchboard {
         rules.rules.iter().find(|r| r.id == grant.id()).map(|r| (r.id, r.label.clone()))
     }
 
+    /// Whether the rule that issued the wire `sender` -> `receptacle` names one chat at each end (the person's "Always
+    /// between these chats" on a wire prompt), when a rule did and it's still live. Such a pair talks like a team (the
+    /// session gives it the team wake budget instead of the hop stop). It grants nothing.
+    pub fn wire_rule_is_chat_pair(&self, sender: &PlugId, receptacle: &ReceptacleName) -> bool {
+        let Ok(wire) = self.authorize(sender, receptacle, WireMode::Send) else { return false };
+        let Approver::Policy(grant) = wire.grant.local else { return false };
+        let Some(rules) = self.rules_now() else { return false };
+        rules.rules.iter().find(|r| r.id == grant.id()).is_some_and(|r| {
+            matches!((&r.from, &r.to), (marv_kernel::Subject::Agent(_), marv_kernel::Subject::Agent(_)))
+        })
+    }
+
     /// The door's `marv/info` of the Marv whose main inbox is `receptacle`, when it answers as itself (as
     /// [`Self::rule_for`] asks it). Never a grant: a sender's note of what its message will do.
     pub async fn door_info(&self, receptacle: &ReceptacleName) -> Option<crate::discovery::PeerInfo> {

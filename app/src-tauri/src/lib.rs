@@ -3307,6 +3307,43 @@ async fn make_rules_between(
     Ok(ids)
 }
 
+/// The person's "Always between these chats" on a chat's wire prompt (a `mesh_send` to another desktop chat with no
+/// wire yet): chat `id` and the chat whose main inbox is `to` (`peer.<mesh name>.agent.parent.inbox`) message each
+/// other without asking, both ways, until revoked (Teams › Advanced). One chat at each end, never a folder, so it
+/// covers nobody else. Made only here, from that click, before the card answers yes: the session then finds the rule
+/// and the wire is the rule's (it wakes the other chat, with the team wake budget a chat pair gets).
+#[tauri::command]
+async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) -> Result<(), String> {
+    let name = to
+        .strip_prefix("peer.")
+        .and_then(|rest| rest.strip_suffix(".agent.parent.inbox"))
+        .ok_or("Only a message to another chat can be allowed always.")?;
+    let names = chat_names(&desktop);
+    let other = names.iter().find(|(_, n)| n == name).map(|(cid, _)| cid.clone()).ok_or("That chat isn't one of yours on this computer.")?;
+    if other == id {
+        return Err("A chat can't be paired with itself.".into());
+    }
+    let chats = desktop.chats();
+    let title = |cid: &str| chats.iter().find(|c| c.id == cid).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a chat".into());
+    let agent = |cid: &str| marv_kernel::AgentId::new(cid).ok_or_else(|| format!("\"{cid}\" isn't a chat id"));
+    let rule = marv_kernel::NewRule {
+        from: marv_kernel::Subject::Agent(agent(&id)?),
+        to: marv_kernel::Subject::Agent(agent(&other)?),
+        mode: marv_kernel::Mode::Send,
+        mutual: true,
+        expires_at_ms: None,
+        by: marv_kernel::RuleBy::Desktop,
+        created_at_ms: now_ms(),
+        label: format!("{} and {} message each other", title(&id), title(&other)),
+    };
+    let (rule_id, snapshot) = rule_store()?.add(rule).await.map_err(|e| e.to_string())?;
+    if let Some(log) = desktop.event_log() {
+        marv_session::kernel_events::log_created(log, rule_id, &snapshot);
+    }
+    desktop.live.sync_rules(&rule_covered(&desktop));
+    Ok(())
+}
+
 /// Revokes a rule: what it wired stops at the next message, in every running Marv.
 #[tauri::command]
 async fn revoke_rule(desktop: State<'_, Desktop>, id: u64) -> Result<MeshRules, String> {
@@ -4973,6 +5010,7 @@ pub fn run() {
             about_marv,
             mesh_rules,
             allow_folder,
+            allow_chat_pair,
             revoke_rule,
             board,
             board_post,
