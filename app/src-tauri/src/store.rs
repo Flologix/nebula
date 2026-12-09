@@ -162,6 +162,17 @@ pub struct Chat {
     /// given, and can't delegate in turn. None: the person made it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegated_by: Option<String>,
+    /// Pinned by the person: listed first in its folder, and never archived by itself. False in files from before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// When it was archived (seconds since the epoch): the sidebar folds it into its folder's "Archived" row, and
+    /// ctrl+K still finds it. Opening it brings it back. None: not archived (and files from before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<u64>,
+    /// What it did, in a line, as of when it was last archived ([`crate::handoff::summary`]): the archive and ctrl+K
+    /// show it beside the title. None until it's first archived, or when its agent's history can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// The team a chat was started in (`marv_session::teams`).

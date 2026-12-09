@@ -541,6 +541,12 @@ export interface ChatRecord {
   permissions?: string | null;
   /** Made by "Report a problem": it works in the report's own folder and is listed with the Home chats. */
   triage?: boolean;
+  /** Pinned: first in its folder, and never archived by itself. */
+  pinned?: boolean;
+  /** When it was archived (seconds): folded into its folder's Archived row; opening it brings it back. */
+  archived?: number | null;
+  /** What it did, in a line, as of when it was last archived. */
+  summary?: string | null;
 }
 
 /** A team a folder may start (the New team dialog's cards): built-in, yours, or the folder's .marv/team.md. */
@@ -758,6 +764,8 @@ export const desktop = {
   deleteChat: (id: string) => invoke<string | null>("delete_chat", { id }),
   /** Your click: other chats can't (or can again) read this one, whatever the rules. */
   setChatPrivate: (id: string, priv: boolean) => invoke<void>("set_chat_private", { id, private: priv }),
+  setChatPinned: (id: string, pinned: boolean) => invoke<void>("set_chat_pinned", { id, pinned }),
+  archiveChat: (id: string, archived: boolean) => invoke<void>("archive_chat", { id, archived }),
   /** Your pick of a chat's permission mode, from its next start; the mode it will run with (a home folder holds it
    * at supervised). */
   setChatPermissions: (id: string, mode: string) => invoke<string>("set_chat_permissions", { id, mode }),

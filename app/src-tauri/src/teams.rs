@@ -673,6 +673,9 @@ mod tests {
                 triage: false,
                 past_agents: Vec::new(),
                 delegated_by: None,
+                pinned: false,
+                archived: None,
+                summary: None,
             })
         }
         async fn worktrees(&self, chats: &[Chat]) -> Result<Option<String>, String> {

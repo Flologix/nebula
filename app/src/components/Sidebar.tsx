@@ -5,11 +5,13 @@ import { harnessTitle } from "../lib/harness";
 import { type AgentRow, type AppInfo, type ChatRecord, type Entry, type LiveChat, desktop } from "../lib/backend";
 import { forget } from "../lib/chat";
 import { forgetTerm } from "./TermView";
+import { folderOrder, splitArchived } from "../lib/chatlist";
 import { HOME_FOLDER, chatTone, goneFolderChats, groupChats, isHomeChat, relUnder } from "../lib/places";
 import { splitByTeam, teamHeader } from "../lib/teams";
 import { Icon } from "./icons";
 import { SpaceMenu } from "./SpacesBar";
 import { ToneMarv } from "./Martian";
+import { MAC } from "../lib/platform";
 
 type Editing = { mode: "new"; parent: string } | { mode: "rename"; rel: string; name: string } | null;
 
@@ -43,6 +45,8 @@ export function Sidebar({
   waiting,
   onJump,
   onGuest,
+  touched,
+  onSearch,
 }: {
   info: AppInfo;
   onInfo: (info: AppInfo) => void;
@@ -72,6 +76,10 @@ export function Sidebar({
   onJump: (chat: ChatRecord) => void;
   /** A guest agent (a terminal Marv in a folder here): to Activity. */
   onGuest: () => void;
+  /** When each chat last did something (App's), for each folder's order. */
+  touched: Record<string, number>;
+  /** Opens ctrl+K's chat search. */
+  onSearch: () => void;
 }) {
   const [children, setChildren] = useState<Record<string, Entry[]>>({});
   // Folders the person opened or closed; besides these, a folder with chats inside (and the one new chats go to) is
@@ -83,6 +91,8 @@ export function Sidebar({
   // is only its title: its id, and so its mesh name and wires, stay.
   const [menu, setMenu] = useState<({ id: string } | { folder: string; name: string }) & { x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  // The folders whose Archived row is open (Home's under HOME_FOLDER).
+  const [archivedOpen, setArchivedOpen] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -235,7 +245,8 @@ export function Sidebar({
   }
 
   const groups = groupChats(chats, root, rootName, folder);
-  const homeChats = chats.filter((c) => isHomeChat(c, home)).sort((a, b) => b.created - a.created);
+  const homeSplit = splitArchived(chats.filter((c) => isHomeChat(c, home)));
+  const homeChats = folderOrder(homeSplit.shown, live, touched);
   const states = new Map(live.map((l) => [l.id, l]));
   const guestRel = (g: AgentRow) => relUnder(g.folder, root) ?? "";
   const chatsIn = new Map(groups.map((g) => [g.rel, g.chats]));
@@ -264,7 +275,7 @@ export function Sidebar({
 
   /** The chats in `rel` and every folder below it: a collapsed folder's count and state. */
   function under(rel: string) {
-    const list = groups.filter((g) => g.rel === rel || rel === "" || g.rel.startsWith(`${rel}/`)).flatMap((g) => g.chats);
+    const list = groups.filter((g) => g.rel === rel || rel === "" || g.rel.startsWith(`${rel}/`)).flatMap((g) => g.chats).filter((c) => !c.archived);
     const tones = list.map((c) => chatTone(states.get(c.id)).tone);
     const tone = tones.includes("waiting") ? "waiting" : tones.includes("working") ? "working" : null;
     return { count: list.length, tone };
@@ -280,7 +291,7 @@ export function Sidebar({
         className={`nav-row chat${chat.id === chatId ? " selected" : ""}`}
         onClick={() => renaming !== chat.id && onChat(chat.id, rel)}
         onContextMenu={(e) => (e.preventDefault(), setMenu({ id: chat.id, x: e.clientX, y: e.clientY }))}
-        title={`${chat.title} · ${word} · right-click to rename`}
+        title={`${chat.title}${chat.summary ? ` · ${chat.summary}` : ""} · ${word} · right-click to pin, archive or rename`}
       >
         <span className="nav-lead">
           <ToneMarv tone={tone} title={state?.cantWake ? `Asleep · a message couldn't wake it: ${state.cantWake}` : word} />
@@ -312,6 +323,11 @@ export function Sidebar({
         {chat.harness && (
           <span className="nav-badge agent" title={`Run by your own ${harnessTitle(chat.harness)}`}>
             {harnessTitle(chat.harness)}
+          </span>
+        )}
+        {chat.pinned && (
+          <span className="nav-mark" title="Pinned: first in its folder, never archived by itself">
+            <Icon name="pin" size={12} />
           </span>
         )}
         {chat.worktree && (
@@ -378,7 +394,8 @@ export function Sidebar({
         </div>,
       );
     }
-    out.push(...split.rest.map((chat) => chatRow(chat, rel, false)));
+    const { shown, archived } = splitArchived(split.rest);
+    out.push(...folderOrder(shown, live, touched).map((chat) => chatRow(chat, rel, false)));
     out.push(...goneFolderChats(groups, rel, children[rel]).map((chat) => chatRow(chat, rel, false, true)));
     for (const g of guests.filter((g) => guestRel(g) === rel)) {
       out.push(
@@ -391,6 +408,7 @@ export function Sidebar({
         </div>,
       );
     }
+    if (archived.length > 0) out.push(archivedRow(rel, archived));
     if (editing?.mode === "new" && editing.parent === rel) {
       out.push(<EditRow key={`new:${rel}`} initial="" onDone={finishEdit} />);
     }
@@ -398,6 +416,33 @@ export function Sidebar({
       out.push(folderNode(join(rel, entry.name), entry.name));
     }
     return out;
+  }
+
+  /** A folder's Archived row (`key`: its rel, or HOME_FOLDER), and its chats when opened. */
+  function archivedRow(key: string, list: ChatRecord[]): React.ReactNode {
+    const shownNow = archivedOpen.has(key);
+    const flip = () =>
+      setArchivedOpen((o) => {
+        const next = new Set(o);
+        if (shownNow) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    return (
+      <div key={`archived:${key}`} className="nav-group">
+        <div className="nav-row archived-head" onClick={flip} title="Chats you archived, or idle for days: opening one brings it back. ctrl+K finds them too.">
+          <span className={`nav-chevron${shownNow ? " open" : ""}`}>
+            <Icon name="chevron" size={12} />
+          </span>
+          <span className="nav-lead">
+            <Icon name="archive" size={12} />
+          </span>
+          <span className="nav-name">Archived</span>
+          <span className="nav-count">{list.length}</span>
+        </div>
+        {shownNow && <div className="nav-children">{list.map((chat) => chatRow(chat, key, false))}</div>}
+      </div>
+    );
   }
 
   /** A folder's row and, when open, what's inside it (indented, with a guide line). */
@@ -474,6 +519,9 @@ export function Sidebar({
     <aside className="side">
       <div className="side-head">
         <SpaceMenu info={info} onInfo={onInfo} />
+        <button className="icon-btn" aria-label="Go to a chat" title={`Go to a chat (${MAC ? "⌘K" : "ctrl+K"})`} onClick={onSearch}>
+          <Icon name="search" size={13} />
+        </button>
         <button className="icon-btn" title="Up a level: the Marv folder's parent becomes the Marv folder" onClick={onRootUp}>
           <Icon name="up" size={13} />
         </button>
@@ -507,7 +555,12 @@ export function Sidebar({
               </button>
             </span>
           </div>
-          {homeChats.length > 0 && <div className="nav-children">{homeChats.map((chat) => chatRow(chat, HOME_FOLDER, false))}</div>}
+          {(homeChats.length > 0 || homeSplit.archived.length > 0) && (
+            <div className="nav-children">
+              {homeChats.map((chat) => chatRow(chat, HOME_FOLDER, false))}
+              {homeSplit.archived.length > 0 && archivedRow(HOME_FOLDER, homeSplit.archived)}
+            </div>
+          )}
         </div>
         <div className="nav-divider" />
         {folderNode("", rootName, true)}
@@ -526,9 +579,27 @@ export function Sidebar({
       {menu && (
         <div className="context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           {"id" in menu ? (
-            <button role="menuitem" onClick={() => (setRenaming(menu.id), setMenu(null))}>
-              <Icon name="pencil" size={12} /> Rename
-            </button>
+            (() => {
+              const chat = chats.find((c) => c.id === menu.id);
+              const change = (action: () => Promise<unknown>) => (setMenu(null), void run(async () => (await action(), onChatsChanged()), []));
+              return (
+                <>
+                  {chat && !chat.team && (
+                    <button role="menuitem" onClick={() => change(() => desktop.setChatPinned(chat.id, !chat.pinned))}>
+                      <Icon name="pin" size={12} /> {chat.pinned ? "Unpin" : "Pin to the top"}
+                    </button>
+                  )}
+                  {chat && !chat.team && !chat.pinned && (
+                    <button role="menuitem" onClick={() => change(() => desktop.archiveChat(chat.id, !chat.archived))}>
+                      <Icon name="archive" size={12} /> {chat.archived ? "Unarchive" : "Archive"}
+                    </button>
+                  )}
+                  <button role="menuitem" onClick={() => (setRenaming(menu.id), setMenu(null))}>
+                    <Icon name="pencil" size={12} /> Rename
+                  </button>
+                </>
+              );
+            })()
           ) : (
             <>
               <button

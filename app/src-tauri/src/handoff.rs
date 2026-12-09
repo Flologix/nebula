@@ -335,6 +335,33 @@ pub fn write(dir: &Path, data: &Path, chat: &str, from: &str, messages: Option<&
     Ok(path)
 }
 
+/// The first line of `text` worth showing (a heading only when nothing else is: "## Done" says little), without its
+/// markdown marks (bullets, emphasis, code ticks), up to its first sentence's end, cut to `max` characters.
+fn gist(text: &str, max: usize) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```")).collect();
+    let line = lines.iter().find(|l| !l.starts_with('#')).or(lines.first())?;
+    let line = line.trim_start_matches(['#', '-', '*', '>', ' ']).trim();
+    let line: String = line.chars().filter(|c| !matches!(c, '*' | '`')).collect();
+    let line = match line.find(". ") {
+        Some(end) => &line[..=end],
+        None => line.as_str(),
+    };
+    let line = line.trim();
+    Some(if line.chars().count() > max { format!("{}…", line.chars().take(max - 1).collect::<String>().trim_end()) } else { line.to_string() })
+}
+
+/// A chat's wrap-up line for the archive and ctrl+K: what the person first asked, and the gist of the agent's last
+/// reply ("Add a Nebula theme → The theme is in Settings → Appearance."). Not a model's summary: read from what they
+/// said, so it costs nothing and can't invent work. None when neither said anything.
+pub fn summary(messages: &[Said]) -> Option<String> {
+    let asked = messages.iter().find(|m| m.who == Who::Person).and_then(|m| gist(&m.text, 70));
+    let last = messages.iter().rev().find(|m| m.who == Who::Agent).and_then(|m| gist(&m.text, 110));
+    match (asked, last) {
+        (Some(a), Some(l)) => Some(format!("{a} → {l}")),
+        (a, l) => a.or(l),
+    }
+}
+
 /// What's typed into the new agent's terminal.
 pub fn first_message(from: &str, path: &Path) -> String {
     format!(
@@ -349,6 +376,23 @@ mod tests {
 
     fn m(who: Who, text: &str) -> Said {
         Said { who, text: text.into() }
+    }
+
+    /// The wrap-up line: the first request and the last reply's first sentence, markdown marks gone, each cut short.
+    #[test]
+    fn a_summary_is_the_first_request_and_the_last_replys_gist() {
+        let said = [
+            m(Who::Person, "add a **nebula** theme\nand make it purple"),
+            m(Who::Agent, "On it."),
+            m(Who::Person, "thanks"),
+            m(Who::Agent, "## Done\n\n- The theme is in `Settings → Appearance`. Restart to see the icon."),
+        ];
+        assert_eq!(summary(&said).as_deref(), Some("add a nebula theme → The theme is in Settings → Appearance."));
+        assert_eq!(summary(&said[..1]).as_deref(), Some("add a nebula theme"), "no reply yet");
+        assert_eq!(summary(&[]), None);
+        assert_eq!(summary(&[m(Who::Agent, "```\ncode\n```")]).as_deref(), Some("code"), "a fence line is skipped");
+        let long = summary(&[m(Who::Person, &"word ".repeat(40))]).unwrap();
+        assert!(long.ends_with('…') && long.chars().count() <= 70, "{long}");
     }
 
     /// The first request and the latest messages, whole and in order, within the budget; the count of those left out.

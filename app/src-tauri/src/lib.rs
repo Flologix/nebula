@@ -1103,6 +1103,54 @@ fn set_chat_private(desktop: State<'_, Desktop>, id: String, private: bool) -> R
     Ok(())
 }
 
+/// The person pins a chat (first in its folder, never archived by itself) or unpins it. A pinned chat that was archived
+/// comes back.
+#[tauri::command]
+fn set_chat_pinned(desktop: State<'_, Desktop>, id: String, pinned: bool) -> Result<(), String> {
+    desktop.store.update_chat(&id, |c| {
+        c.pinned = pinned;
+        if pinned {
+            c.archived = None;
+        }
+    })?;
+    Ok(())
+}
+
+/// Archives a chat (by the person, or the page's auto-archive of chats idle for days) or brings it back. Archiving
+/// writes its wrap-up line from its agent's own history ([`handoff::summary`]); a history that can't be read keeps the
+/// line it had. Nothing stops or is deleted: an archived chat is only folded away in the sidebar.
+#[tauri::command]
+async fn archive_chat(desktop: State<'_, Desktop>, id: String, archived: bool) -> Result<(), String> {
+    let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
+    if !archived {
+        desktop.store.update_chat(&id, |c| c.archived = None)?;
+        return Ok(());
+    }
+    if chat.pinned {
+        return Err("A pinned chat isn't archived: unpin it first.".into());
+    }
+    let summary = match work_root(&chat) {
+        Ok((dir, _)) => {
+            let agent = marv_web::terminal_agents::for_chat(chat.harness.as_deref()).id;
+            let (session, home, marv) = (chat.session_id.clone(), marv_session::paths::home_dir(), marv_dir());
+            tokio::task::spawn_blocking(move || handoff::conversation(agent, session.as_deref(), &dir, &home, &marv))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|said| handoff::summary(&said))
+        }
+        Err(_) => None,
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    desktop.store.update_chat(&id, |c| {
+        c.archived = Some(now);
+        if summary.is_some() {
+            c.summary = summary.map(|s| marv_core::printable(&s));
+        }
+    })?;
+    Ok(())
+}
+
 /// Deleting a chat in its own worktree takes the worktree and its branch with it when nothing in them is lost (no commits
 /// the folder's branch lacks, no change left uncommitted, [`worktrees::remove_if_clean`]); else they stay and the answer
 /// says so (Merge or Discard, or git, are then the way). What it says, if anything.
@@ -1508,6 +1556,9 @@ fn new_chat(
         triage: false,
         past_agents: Vec::new(),
         delegated_by: None,
+        pinned: false,
+        archived: None,
+        summary: None,
     };
     desktop.chats();
     desktop.store.modify_chats(|chats| chats.push(chat.clone()))?;
@@ -4965,6 +5016,8 @@ pub fn run() {
             list_chats,
             rename_chat,
             set_chat_private,
+            set_chat_pinned,
+            archive_chat,
             set_chat_permissions,
             set_default_permissions,
             set_default_model,
@@ -5789,6 +5842,9 @@ mod tests {
             triage: false,
             past_agents: Vec::new(),
             delegated_by: None,
+            pinned: false,
+            archived: None,
+            summary: None,
         };
         let chats = vec![
             member("11111111-1111-4111-8111-111111111111", &game, "coordinator", Some("web")),
@@ -5916,6 +5972,9 @@ mod tests {
             triage: false,
             past_agents: Vec::new(),
             delegated_by: None,
+            pinned: false,
+            archived: None,
+            summary: None,
         };
         let chats = vec![
             (chat("a", None), repo.clone()),

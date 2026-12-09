@@ -37,6 +37,8 @@ import { applyTheme, storedTheme } from "./lib/theme";
 import { say } from "./lib/dialog";
 import { brainSkipped } from "./lib/setup";
 import { MAC } from "./lib/platform";
+import { autoArchiveDays, staleChats } from "./lib/chatlist";
+import { QuickSwitch } from "./components/QuickSwitch";
 
 const SETTINGS_KEY = "marv-settings";
 const DEFAULT_SETTINGS: ChatSettings = { model: "z-ai/glm-5.3-flash", maxSteps: 50, yolo: true, mcpOff: [] };
@@ -219,9 +221,11 @@ function Desktop() {
   }, [chatId]);
   // The running chats (#155): the sidebar marks them, Home counts the ones waiting for you.
   const [live, setLive] = useState<LiveChat[]>([]);
+  const liveLoaded = useRef(false);
   useEffect(() => {
     const poll = () =>
       desktop.liveChats().then((list) => {
+        liveLoaded.current = true;
         setLive(list);
         touch([...list.filter((l) => l.busy || l.waiting > 0).map((l) => l.id), ...(shownChat.current ? [shownChat.current] : [])]);
       }, () => {});
@@ -269,6 +273,43 @@ function Desktop() {
       setChatId(null);
     }
   }, [chats, chatId]);
+
+  // Chats idle for days fold into their folder's Archived row (Settings → Appearance says after how many; 0: never).
+  // Looked at every 10 minutes, once the running chats are known: before that every chat looks stopped.
+  const swept = useRef(0);
+  useEffect(() => {
+    if (!liveLoaded.current || !chatsLoaded.current || Date.now() - swept.current < 10 * 60_000) return;
+    swept.current = Date.now();
+    const stale = staleChats(chats, live, touched, Math.floor(Date.now() / 1000), autoArchiveDays(), chatId);
+    if (stale.length > 0) void Promise.allSettled(stale.map((c) => desktop.archiveChat(c.id, true))).then(refreshChats);
+  }, [chats, live, touched, chatId, refreshChats]);
+
+  // A chat opened (from its Archived row, ctrl+K, a notification) that was archived is back in its folder's list. Only
+  // when it's opened: archiving the open chat from its menu keeps it archived.
+  const chatsNow = useRef(chats);
+  useEffect(() => {
+    chatsNow.current = chats;
+  }, [chats]);
+  useEffect(() => {
+    const opened = chatsNow.current.find((c) => c.id === chatId);
+    if (opened?.archived) void desktop.archiveChat(opened.id, false).then(refreshChats, () => {});
+  }, [chatId, refreshChats]);
+
+  // Ctrl+K (⌘K): go to any chat. Caught before a terminal sees it: there plain Ctrl+K is the shell's (cut to the end
+  // of the line), so in a terminal it's ctrl+shift+K.
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "k") return;
+      const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
+      if (inTerminal && e.ctrlKey && !e.metaKey && !e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSwitching((s) => !s);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   // A click on a notification: that chat, wherever it is.
   const jump = useRef<(target: ChatRecord) => void>(() => {});
@@ -652,6 +693,7 @@ function Desktop() {
 
   return (
     <div className="frame">
+      {switching && <QuickSwitch chats={chats} live={live} touched={touched} onOpen={(c) => (setSwitching(false), openChat(c.id))} onClose={() => setSwitching(false)} />}
       <PlacesBar place={place} onPlace={setPlace} needs={needs.length} todayUsd={usage ? usage.todayUsd : null} />
       {gitMissing && (
         <div className="act-away" role="status">
@@ -801,6 +843,8 @@ function Desktop() {
           waiting={waiting}
           onJump={jumpTo}
           onGuest={() => setPlace("activity")}
+          touched={touched}
+          onSearch={() => setSwitching(true)}
           onChangeRoot={() => void changeRoot()}
         />
         <ChatView

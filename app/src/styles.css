@@ -5323,3 +5323,107 @@ button.space {
 :root[data-theme="nebula"] .side {
   background: transparent;
 }
+
+/* ---------- chat archive and ctrl+K ---------- */
+.nav-row.archived-head {
+  color: var(--tx-3);
+  font-size: 12px;
+}
+
+.nav-row.archived-head .nav-chevron {
+  display: inline-grid;
+  place-items: center;
+}
+
+.modal.switcher {
+  place-items: start center;
+  padding-top: 12vh;
+}
+
+.switch-card {
+  width: min(640px, 100%);
+  gap: 8px;
+  padding: 10px;
+  overflow: hidden;
+}
+
+.switch-input {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r);
+  background: var(--paper);
+  color: var(--tx);
+  font-size: 14px;
+  outline: none;
+}
+
+.switch-input:focus {
+  border-color: var(--ui-3);
+}
+
+.switch-list {
+  max-height: 52vh;
+  overflow: auto;
+  display: grid;
+  gap: 1px;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.switch-row.on {
+  background: var(--bg-2);
+}
+
+.switch-lead {
+  width: 16px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.switch-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+.switch-title,
+.switch-summary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.switch-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--tx);
+}
+
+.switch-summary {
+  font-size: 11px;
+  color: var(--tx-3);
+}
+
+.switch-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.switch-foot {
+  font-size: 11px;
+  padding: 0 4px;
+}

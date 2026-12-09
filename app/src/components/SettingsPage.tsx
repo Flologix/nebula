@@ -17,6 +17,7 @@ import { HARNESS_INSTALL, PERMISSION_MODES, permissionModes } from "../lib/harne
 import { type PlanStatus, aboutPlan } from "../lib/plan";
 import { LINUX } from "../lib/platform";
 import { THEMES, type ThemePref, applyTheme, storedTheme } from "../lib/theme";
+import { AUTO_ARCHIVE_CHOICES, autoArchiveDays, setAutoArchiveDays } from "../lib/chatlist";
 import { MarvPlanCard, usePlanStatus } from "./MarvPlan";
 import { ModelPicker } from "./ModelPicker";
 import { NebulaMark } from "./NebulaMark";
@@ -100,6 +101,7 @@ export function SettingsPage({
   const [small, setSmall] = useState("");
   const [budgetUsd, setBudgetUsd] = useState("");
   const [theme, setTheme] = useState<ThemePref>(storedTheme);
+  const [archiveDays, setArchiveDays] = useState(autoArchiveDays);
   const [message, setMessage] = useState<{ at: SectionId; text: string; error: boolean } | null>(null);
   const [reports, setReports] = useState<HangReports | null>(null);
   const [version, setVersion] = useState<string | null>(null);
@@ -363,6 +365,19 @@ export function SettingsPage({
               {THEMES.map((t) => (
                 <button key={t} role="radio" aria-checked={theme === t} className={theme === t ? "on" : ""} onClick={() => (setTheme(t), applyTheme(t))}>
                   {t}
+                </button>
+              ))}
+            </span>
+          </div>
+          <div className="settings-item">
+            <span className="grow">
+              <b>Archive idle chats</b>{" "}
+              <span className="muted">after this many days without use; pinned, running and team chats stay. Opening one brings it back</span>
+            </span>
+            <span className="segmented" role="radiogroup" aria-label="Archive idle chats">
+              {AUTO_ARCHIVE_CHOICES.map((d) => (
+                <button key={d} role="radio" aria-checked={archiveDays === d} className={archiveDays === d ? "on" : ""} onClick={() => (setArchiveDays(d), setAutoArchiveDays(d))}>
+                  {d === 0 ? "never" : `${d} days`}
                 </button>
               ))}
             </span>
