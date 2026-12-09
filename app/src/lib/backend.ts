@@ -28,6 +28,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 import { rememberAgentNames } from "./harness";
 import type { PlanStatus } from "./plan";
 import type { WorkView } from "./work";
+import type { OutputView } from "./output";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -547,6 +548,8 @@ export interface ChatRecord {
   archived?: number | null;
   /** What it did, in a line, as of when it was last archived. */
   summary?: string | null;
+  /** When you marked it done (seconds since the epoch): counted in Activity's output. Null: not done. */
+  done?: number | null;
 }
 
 /** A team a folder may start (the New team dialog's cards): built-in, yours, or the folder's .marv/team.md. */
@@ -766,6 +769,8 @@ export const desktop = {
   setChatPrivate: (id: string, priv: boolean) => invoke<void>("set_chat_private", { id, private: priv }),
   setChatPinned: (id: string, pinned: boolean) => invoke<void>("set_chat_pinned", { id, pinned }),
   archiveChat: (id: string, archived: boolean) => invoke<void>("archive_chat", { id, archived }),
+  /** Done archives it with its wrap-up line too (a pinned chat stays put); not done leaves it where it is. */
+  markChatDone: (id: string, done: boolean) => invoke<void>("mark_chat_done", { id, done }),
   /** Your pick of a chat's permission mode, from its next start; the mode it will run with (a home folder holds it
    * at supervised). */
   setChatPermissions: (id: string, mode: string) => invoke<string>("set_chat_permissions", { id, mode }),
@@ -873,6 +878,9 @@ export const desktop = {
    * spaces) group the folders outside a git repository. */
   projectWork: (days: number, folders: string[], roots: string[]) =>
     invoke<WorkView>("project_work", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots }),
+  /** Output over the last `days` days beside the days before: accepted changes, your time, rework, lead time, cost. */
+  projectOutput: (days: number, folders: string[], roots: string[]) =>
+    invoke<OutputView>("project_output", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots }),
   /** Your click: a budget in dollars a day for everything, a folder or a chat; `usd` null removes it. */
   setBudget: (scope: "global" | "folder" | "chat", target: string | null, usd: number | null) =>
     invoke<UsageView>("set_budget", { scope, target, usd }),

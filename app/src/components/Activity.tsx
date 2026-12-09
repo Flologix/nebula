@@ -16,6 +16,7 @@ import { say } from "../lib/dialog";
 import { duration, lastWorked } from "../lib/format";
 import { harnessTitle } from "../lib/harness";
 import { MAX_LINES, WORK_METRICS, type WorkMetric, type WorkView, assignSlots, metricOf, metricText, sameSlots, topProjects } from "../lib/work";
+import { OutputPanel } from "./OutputPanel";
 import { WorkChart } from "./WorkChart";
 
 /** Activity's state words (runtime-kernel §20.1). */
@@ -450,6 +451,7 @@ export function Activity({
         </table>
       )}
       <ProjectWorkPanel folders={[...new Set(chats.map((c) => c.folder))].sort()} roots={roots} onNewChat={onNewChat} />
+      <OutputPanel folders={[...new Set(chats.map((c) => c.folder))].sort()} roots={roots} />
       <AgentUsagePanel />
     </section>
   );

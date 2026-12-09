@@ -10,6 +10,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 - Marv desktop: **Merge or Discard a worktree chat.** A chat on its own branch shows it in its header (⎇): what it has beside the folder's branch, and two buttons. Merge commits what it left uncommitted, merges its branch into the folder's, then removes its worktree, branch and chat; a merge that conflicts is undone, nothing changed. Discard removes them, its work with them. A new worktree also gets the folder's untracked `.env` files.
 
+- Marv desktop: **Output, on the Activity page.** What the agents' work came to, measured against your own past: your time per change that stayed on the main branch, lead time (from asking to the commit), the share reworked (reverted, or fixed within a day) and the cost per change, each beside the days before with a trend, by project and by agent. A commit belongs to the chat that was working in its project just before it; one far from any chat counts as by hand, and a fork's upstream commits don't count. When the agents' histories don't reach back far enough (Claude Code deletes chats after 30 days), it says so instead of comparing. Read on your computer only, from the agents' histories and git.
+
+- Marv desktop: **Mark a chat done.** Right-click a chat and choose Mark done when it came to a result, commit or not (research, mail, a plan). It's archived with its wrap-up line, and Output counts the chats done, by project (Home chats too) and by agent.
+
 - Marv desktop: **Agents know they're in Nebula.** Claude Code, Codex and OpenCode chats are told what Nebula is and what's around them (folders, the right pane, teams, Activity, notifications, Settings), so they can answer questions about it.
 
 ### Changed

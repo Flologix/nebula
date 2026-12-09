@@ -35,6 +35,8 @@ pub struct Request {
     pub cache_write_1h: u64,
     /// The agent's own cost for it (OpenCode's), in micro-dollars.
     pub usd_micros: Option<u64>,
+    /// The folder it was made in, where the history says (Activity's output adds cost up by project).
+    pub cwd: Option<String>,
 }
 
 /// A model's list prices, in dollars per million tokens.
@@ -162,6 +164,7 @@ pub fn claude_requests(text: &str) -> Vec<Request> {
             cache_write_5m: written - one_hour,
             cache_write_1h: one_hour,
             usd_micros: None,
+            cwd: v["cwd"].as_str().map(str::to_string),
         });
     }
     out
@@ -171,10 +174,11 @@ pub fn claude_requests(text: &str) -> Vec<Request> {
 /// writes none, each `token_count` event's `last_token_usage`. Its input counts the cached part too, which is taken
 /// out; its output counts the reasoning.
 pub fn codex_requests(text: &str) -> Vec<Request> {
-    let mut model = String::new();
+    let (mut model, mut cwd) = (String::new(), None);
     let (mut records, mut counts) = (Vec::new(), Vec::new());
     for line in text.lines() {
-        let wanted = ["\"token_usage_record\"", "\"token_count\"", "\"turn_context\"", "\"thread_settings_applied\""];
+        let wanted =
+            ["\"token_usage_record\"", "\"token_count\"", "\"turn_context\"", "\"thread_settings_applied\"", "\"session_meta\""];
         if !wanted.iter().any(|w| line.contains(w)) {
             continue;
         }
@@ -184,6 +188,9 @@ pub fn codex_requests(text: &str) -> Vec<Request> {
         let named = payload["model"].as_str().or_else(|| payload["thread_settings"]["model"].as_str());
         if let Some(m) = named.filter(|m| !m.is_empty()) {
             model = m.to_string();
+        }
+        if let Some(c) = payload["cwd"].as_str().filter(|c| !c.is_empty()) {
+            cwd = Some(c.to_string());
         }
         let request = |usage: &serde_json::Value, key: Option<String>| {
             let input = count(usage, "input_tokens");
@@ -197,6 +204,7 @@ pub fn codex_requests(text: &str) -> Vec<Request> {
                 output: count(usage, "output_tokens"),
                 cache_read: cached,
                 cache_write_5m: count(usage, "cache_write_input_tokens"),
+                cwd: cwd.clone(),
                 ..Default::default()
             }
         };
@@ -220,13 +228,18 @@ fn opencode_requests(db: &Path, since_ms: u64) -> Result<Vec<Request>, String> {
     let conn = rusqlite::Connection::open_with_flags(db, flags).map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_millis(500)).map_err(|e| e.to_string())?;
     let mut stmt = conn
-        .prepare("SELECT id, time_created, data FROM session_message WHERE type = 'assistant' AND time_created >= ?1")
+        .prepare(
+            "SELECT m.id, m.time_created, m.data, s.directory FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id \
+             WHERE m.type = 'assistant' AND m.time_created >= ?1",
+        )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([since_ms as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))
+        .query_map([since_ms as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?, row.get::<_, Option<String>>(3)?))
+        })
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (id, at, data) in rows.flatten() {
+    for (id, at, data, cwd) in rows.flatten() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) else { continue };
         let tokens = &v["tokens"];
         let model = match (v["model"]["providerID"].as_str(), v["model"]["id"].as_str()) {
@@ -247,6 +260,7 @@ fn opencode_requests(db: &Path, since_ms: u64) -> Result<Vec<Request>, String> {
             cache_write_5m: count(&tokens["cache"], "write"),
             cache_write_1h: 0,
             usd_micros: cost,
+            cwd,
         });
     }
     Ok(out)
@@ -345,7 +359,7 @@ pub fn total(requests: impl IntoIterator<Item = Request>, since_ms: u64, now_ms:
         if r.at_ms < since_ms || r.key.as_ref().is_some_and(|k| !seen.insert(k.clone())) {
             continue;
         }
-        let cost = r.usd_micros.or_else(|| rate(&r.model).map(|rate| rate.usd_micros(&r)));
+        let cost = cost_micros(&r);
         let at = match lines.iter().position(|l| l.agent == r.agent && l.model == r.model) {
             Some(i) => i,
             None => {
@@ -377,9 +391,8 @@ pub fn total(requests: impl IntoIterator<Item = Request>, since_ms: u64, now_ms:
     AgentUsage { since_ms, lines, days, problems: Vec::new() }
 }
 
-/// The agents' usage over the last `days` days (today included), from their histories in `home`.
-pub fn read(home: &Path, days: u64, now_ms: u64) -> AgentUsage {
-    let since_ms = (now_ms / DAY_MS).saturating_sub(days.saturating_sub(1)) * DAY_MS;
+/// Every request since `since_ms` in the agents' histories in `home`, and what couldn't be read.
+pub fn requests(home: &Path, since_ms: u64) -> (Vec<Request>, Vec<String>) {
     let mut requests = Vec::new();
     {
         let mut scan = SCAN.lock().unwrap_or_else(|e| e.into_inner());
@@ -401,6 +414,18 @@ pub fn read(home: &Path, days: u64, now_ms: u64) -> AgentUsage {
             Err(e) => problems.push(format!("OpenCode's history couldn't be read: {e}")),
         }
     }
+    (requests, problems)
+}
+
+/// A request's cost in micro-dollars: the agent's own word, else list prices; `None` for a model with no known price.
+pub fn cost_micros(r: &Request) -> Option<u64> {
+    r.usd_micros.or_else(|| rate(&r.model).map(|rate| rate.usd_micros(r)))
+}
+
+/// The agents' usage over the last `days` days (today included), from their histories in `home`.
+pub fn read(home: &Path, days: u64, now_ms: u64) -> AgentUsage {
+    let since_ms = (now_ms / DAY_MS).saturating_sub(days.saturating_sub(1)) * DAY_MS;
+    let (requests, problems) = requests(home, since_ms);
     let mut usage = total(requests, since_ms, now_ms);
     usage.problems = problems;
     usage

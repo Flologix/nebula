@@ -291,7 +291,7 @@ export function Sidebar({
         className={`nav-row chat${chat.id === chatId ? " selected" : ""}`}
         onClick={() => renaming !== chat.id && onChat(chat.id, rel)}
         onContextMenu={(e) => (e.preventDefault(), setMenu({ id: chat.id, x: e.clientX, y: e.clientY }))}
-        title={`${chat.title}${chat.summary ? ` · ${chat.summary}` : ""} · ${word} · right-click to pin, archive or rename`}
+        title={`${chat.title}${chat.done ? " · done" : ""}${chat.summary ? ` · ${chat.summary}` : ""} · ${word} · right-click to pin, mark done, archive or rename`}
       >
         <span className="nav-lead">
           <ToneMarv tone={tone} title={state?.cantWake ? `Asleep · a message couldn't wake it: ${state.cantWake}` : word} />
@@ -587,6 +587,15 @@ export function Sidebar({
                   {chat && !chat.team && (
                     <button role="menuitem" onClick={() => change(() => desktop.setChatPinned(chat.id, !chat.pinned))}>
                       <Icon name="pin" size={12} /> {chat.pinned ? "Unpin" : "Pin to the top"}
+                    </button>
+                  )}
+                  {chat && !chat.team && (
+                    <button
+                      role="menuitem"
+                      title={chat.done ? "It isn't finished after all" : "It came to a result: archives it, and Activity's Output counts it"}
+                      onClick={() => change(() => desktop.markChatDone(chat.id, !chat.done))}
+                    >
+                      <Icon name="check" size={12} /> {chat.done ? "Not done" : "Mark done"}
                     </button>
                   )}
                   {chat && !chat.team && !chat.pinned && (

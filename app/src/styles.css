@@ -2156,6 +2156,78 @@ img.flai {
   margin: 0;
 }
 
+/* Output: four tiles (value, label, change, trend), a sum line, then the table by project or by agent. */
+.output .act-head h3 {
+  margin: 0;
+}
+
+.output-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.output-tile {
+  padding: 10px 12px 8px;
+  border: 1px solid var(--ui-2);
+  border-radius: 8px;
+}
+
+.output-value {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx);
+}
+
+.output-label {
+  font-size: 12px;
+  color: var(--tx-2);
+}
+
+.output-change {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--tx);
+}
+
+.output-trend {
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin-top: 6px;
+}
+
+.output-trend-line {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.output-trend-dot {
+  fill: var(--series-1);
+  stroke: var(--paper);
+  stroke-width: 2;
+}
+
+.output-trend-hit {
+  fill: transparent;
+}
+
+.output-sum,
+.output-note {
+  margin: 4px 0 10px;
+  font-size: 12px;
+}
+
+.output-table .act-row.quiet td {
+  color: var(--tx-3);
+}
+
 /* Work by project: the metric and how many projects, then the legend, the chart and the table. */
 .work-controls {
   display: flex;

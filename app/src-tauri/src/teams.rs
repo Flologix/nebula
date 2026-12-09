@@ -676,6 +676,7 @@ mod tests {
                 pinned: false,
                 archived: None,
                 summary: None,
+                done: None,
             })
         }
         async fn worktrees(&self, chats: &[Chat]) -> Result<Option<String>, String> {

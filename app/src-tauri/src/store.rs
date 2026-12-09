@@ -173,6 +173,10 @@ pub struct Chat {
     /// show it beside the title. None until it's first archived, or when its agent's history can't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// When the person marked it done (seconds since the epoch): a result, with or without a commit (research, mail,
+    /// a plan), counted by Activity's output. Marking it done archives it too (a pinned chat stays). None: not done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u64>,
 }
 
 /// The team a chat was started in (`marv_session::teams`).

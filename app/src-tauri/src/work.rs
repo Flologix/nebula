@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::agent_usage::{DAY_MS, history_files, modified_ms, parse_time};
 
 /// One stretch of active time.
-const SLOT_MS: u64 = 5 * 60_000;
+pub(crate) const SLOT_MS: u64 = 5 * 60_000;
 
 /// One thing that happened in a chat: the person's prompt or an agent's reply, in a folder.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +36,9 @@ pub struct Event {
     pub prompt: bool,
     /// Its id where the history gives one (a resumed Claude Code session copies lines into a new file).
     pub key: Option<String>,
+    /// The chat it's in: Claude Code's session id, OpenCode's session, else its history file (Activity's output
+    /// matches commits to chats).
+    pub session: String,
 }
 
 /// The text of a Claude Code user line's message, when the person typed it (not a tool's result).
@@ -72,7 +75,15 @@ pub fn claude_events(text: &str) -> Vec<Event> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         let Some(cwd) = v["cwd"].as_str() else { continue };
         let at_ms = v["timestamp"].as_str().and_then(parse_time).unwrap_or(0);
-        let event = |prompt: bool, key: Option<String>| Event { agent: "claude-code", at_ms, cwd: cwd.to_string(), prompt, key };
+        let session = v["sessionId"].as_str().unwrap_or_default();
+        let event = |prompt: bool, key: Option<String>| Event {
+            agent: "claude-code",
+            at_ms,
+            cwd: cwd.to_string(),
+            prompt,
+            key,
+            session: session.to_string(),
+        };
         match v["type"].as_str() {
             Some("user") => {
                 let human = v["origin"]["kind"].as_str().is_none_or(|k| k == "human");
@@ -122,6 +133,7 @@ pub fn codex_events(text: &str) -> Vec<Event> {
             cwd: cwd.clone(),
             prompt,
             key: payload["id"].as_str().map(|id| format!("codex:{id}")),
+            session: String::new(),
         });
     }
     out
@@ -134,23 +146,30 @@ fn opencode_events(db: &Path, since_ms: u64) -> Result<Vec<Event>, String> {
     conn.busy_timeout(std::time::Duration::from_millis(500)).map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT m.id, m.type, m.time_created, s.directory FROM session_message m JOIN session_v2 s ON s.id = m.session_id \
+            "SELECT m.id, m.type, m.time_created, s.directory, m.session_id FROM session_message m JOIN session_v2 s ON s.id = m.session_id \
              WHERE m.type IN ('user', 'assistant') AND m.time_created >= ?1",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([since_ms as i64], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
         })
         .map_err(|e| e.to_string())?;
     Ok(rows
         .flatten()
-        .map(|(id, kind, at, cwd)| Event {
+        .map(|(id, kind, at, cwd, session)| Event {
             agent: "opencode",
             at_ms: at.max(0) as u64,
             cwd,
             prompt: kind == "user",
             key: Some(format!("opencode:{id}")),
+            session: format!("opencode:{session}"),
         })
         .collect())
 }
@@ -167,7 +186,10 @@ impl Scan {
         let stale = self.files.get(path).is_none_or(|(seen, _)| *seen != stamp);
         if stale {
             let text = std::fs::read_to_string(path).unwrap_or_default();
-            let events = if agent == "codex" { codex_events(&text) } else { claude_events(&text) };
+            let mut events = if agent == "codex" { codex_events(&text) } else { claude_events(&text) };
+            for e in events.iter_mut().filter(|e| e.session.is_empty()) {
+                e.session = path.to_string_lossy().into_owned();
+            }
             self.files.insert(path.to_path_buf(), (stamp, events));
         }
         &self.files[path].1
@@ -261,7 +283,7 @@ fn main_worktree(git_file: &Path) -> Option<PathBuf> {
 }
 
 /// Files whose lines no one wrote: lockfiles, bundles, maps, snapshots, models and data, an `assets/` folder.
-fn generated(path: &str) -> bool {
+pub(crate) fn generated(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).trim_end_matches('}');
     const LOCKS: &[&str] = &[
         "package-lock.json",
@@ -285,7 +307,7 @@ fn generated(path: &str) -> bool {
 }
 
 /// More lines than this in one file in one commit is generated (a dump, a data file, a vendored library).
-const GENERATED_LINES: u64 = 5_000;
+pub(crate) const GENERATED_LINES: u64 = 5_000;
 
 /// A commit's time and the lines it added and removed, from `git log --numstat --format=%x01%at`.
 pub fn parse_numstat(text: &str) -> Vec<(u64, u64, u64)> {
@@ -410,12 +432,9 @@ pub fn total(
     WorkView { since_ms, day_starts, projects, problems: Vec::new() }
 }
 
-/// Work by project over the last `days` days (today included, in the person's time), from the histories in `home`
-/// and the projects' git logs. `folders` are shown even with no work; `roots` are the person's spaces.
-pub fn read(home: &Path, days: u64, now_ms: u64, offset_ms: i64, folders: &[String], roots: &[String]) -> WorkView {
-    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
-    let local_today = (now_ms as i64 + offset_ms).max(0) as u64 / DAY_MS;
-    let since_ms = ((local_today.saturating_sub(days.saturating_sub(1)) * DAY_MS) as i64 - offset_ms).max(0) as u64;
+/// Every prompt and reply in the histories in `home` that changed since `since_ms` (some from before it), and what
+/// couldn't be read.
+pub fn events(home: &Path, since_ms: u64) -> (Vec<Event>, Vec<String>) {
     let mut events = Vec::new();
     {
         let mut scan = SCAN.lock().unwrap_or_else(|e| e.into_inner());
@@ -436,6 +455,16 @@ pub fn read(home: &Path, days: u64, now_ms: u64, offset_ms: i64, folders: &[Stri
             Err(e) => problems.push(format!("OpenCode's history couldn't be read: {e}")),
         }
     }
+    (events, problems)
+}
+
+/// Work by project over the last `days` days (today included, in the person's time), from the histories in `home`
+/// and the projects' git logs. `folders` are shown even with no work; `roots` are the person's spaces.
+pub fn read(home: &Path, days: u64, now_ms: u64, offset_ms: i64, folders: &[String], roots: &[String]) -> WorkView {
+    let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let local_today = (now_ms as i64 + offset_ms).max(0) as u64 / DAY_MS;
+    let since_ms = ((local_today.saturating_sub(days.saturating_sub(1)) * DAY_MS) as i64 - offset_ms).max(0) as u64;
+    let (events, mut problems) = events(home, since_ms);
     let folders: BTreeSet<PathBuf> = folders.iter().map(PathBuf::from).collect();
     // The git logs of every project that shows: the folders', and those the histories worked in.
     let mut repos = HashMap::new();
@@ -515,6 +544,7 @@ mod tests {
             cwd: cwd.to_string_lossy().into(),
             prompt,
             key: None,
+            session: String::new(),
         };
         let events = vec![
             ev(day + 1000, &app.join("src"), true),
@@ -588,6 +618,7 @@ mod tests {
             cwd: app.to_string_lossy().into(),
             prompt: true,
             key: None,
+            session: String::new(),
         };
         let view = total(
             [late],

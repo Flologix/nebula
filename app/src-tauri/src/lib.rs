@@ -19,6 +19,7 @@ mod instance;
 pub mod login_env;
 mod marv_config;
 mod notify;
+mod output;
 mod plan;
 mod store;
 mod teams;
@@ -1121,15 +1122,34 @@ fn set_chat_pinned(desktop: State<'_, Desktop>, id: String, pinned: bool) -> Res
 /// line it had. Nothing stops or is deleted: an archived chat is only folded away in the sidebar.
 #[tauri::command]
 async fn archive_chat(desktop: State<'_, Desktop>, id: String, archived: bool) -> Result<(), String> {
-    let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
     if !archived {
         desktop.store.update_chat(&id, |c| c.archived = None)?;
         return Ok(());
     }
+    let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
     if chat.pinned {
         return Err("A pinned chat isn't archived: unpin it first.".into());
     }
-    let summary = match work_root(&chat) {
+    archive(&desktop, &chat, |_| {}).await
+}
+
+/// Marks a chat done (the person's word that it came to a result: Activity's output counts it, commit or not) or not
+/// done. Done archives it with its wrap-up line, as Archive does; a pinned chat is marked but stays where it is. Not
+/// done leaves it where it is.
+#[tauri::command]
+async fn mark_chat_done(desktop: State<'_, Desktop>, id: String, done: bool) -> Result<(), String> {
+    let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if !done || chat.pinned {
+        desktop.store.update_chat(&id, |c| c.done = done.then_some(now))?;
+        return Ok(());
+    }
+    archive(&desktop, &chat, |c| c.done = Some(now)).await
+}
+
+/// Archives `chat` with its wrap-up line, and `more` changed with it in the same write.
+async fn archive(desktop: &Desktop, chat: &store::Chat, more: impl FnOnce(&mut store::Chat)) -> Result<(), String> {
+    let summary = match work_root(chat) {
         Ok((dir, _)) => {
             let agent = marv_web::terminal_agents::for_chat(chat.harness.as_deref()).id;
             let (session, home, marv) = (chat.session_id.clone(), marv_session::paths::home_dir(), marv_dir());
@@ -1142,11 +1162,12 @@ async fn archive_chat(desktop: State<'_, Desktop>, id: String, archived: bool) -
         Err(_) => None,
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    desktop.store.update_chat(&id, |c| {
+    desktop.store.update_chat(&chat.id, |c| {
         c.archived = Some(now);
         if summary.is_some() {
             c.summary = summary.map(|s| marv_core::printable(&s));
         }
+        more(c);
     })?;
     Ok(())
 }
@@ -1559,6 +1580,7 @@ fn new_chat(
         pinned: false,
         archived: None,
         summary: None,
+        done: None,
     };
     desktop.chats();
     desktop.store.modify_chats(|chats| chats.push(chat.clone()))?;
@@ -4540,6 +4562,34 @@ async fn agent_usage(days: u64) -> Result<agent_usage::AgentUsage, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Output over the last `days` days (1 to 90) beside the days before, for Activity ([`output`]): accepted changes,
+/// the person's minutes, rework, lead time, cost and the chats marked done, by project and by agent. Arguments as
+/// [`project_work`]'s.
+#[tauri::command]
+async fn project_output(
+    desktop: State<'_, Desktop>,
+    days: u64,
+    offset_minutes: i64,
+    folders: Vec<String>,
+    roots: Vec<String>,
+) -> Result<output::OutputView, String> {
+    let days = days.clamp(1, 90);
+    let offset_ms = offset_minutes.clamp(-14 * 60, 14 * 60) * 60_000;
+    let done: Vec<output::Done> = desktop
+        .chats()
+        .into_iter()
+        .filter_map(|c| {
+            let at_ms = c.done? * 1000;
+            Some(output::Done { agent: marv_web::terminal_agents::for_chat(c.harness.as_deref()).id, folder: c.folder, at_ms })
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        output::read(&marv_session::paths::home_dir(), days, now_ms(), offset_ms, &folders, &roots, &done)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Work by project over the last `days` days (1 to 90), for Activity ([`work`]): prompts, replies, active time and
 /// git's lines in each project, `folders` (the person's chat folders) shown even with none, `roots` (their spaces)
 /// grouping the folders outside a repository. `offset_minutes` is the
@@ -5018,6 +5068,7 @@ pub fn run() {
             set_chat_private,
             set_chat_pinned,
             archive_chat,
+            mark_chat_done,
             set_chat_permissions,
             set_default_permissions,
             set_default_model,
@@ -5099,6 +5150,7 @@ pub fn run() {
             usage_view,
             agent_usage,
             project_work,
+            project_output,
             set_budget,
             chat_signal,
             stop_team,
@@ -5845,6 +5897,7 @@ mod tests {
             pinned: false,
             archived: None,
             summary: None,
+            done: None,
         };
         let chats = vec![
             member("11111111-1111-4111-8111-111111111111", &game, "coordinator", Some("web")),
@@ -5975,6 +6028,7 @@ mod tests {
             pinned: false,
             archived: None,
             summary: None,
+            done: None,
         };
         let chats = vec![
             (chat("a", None), repo.clone()),
