@@ -164,7 +164,7 @@ sed -i -e '/^Depends:/a Recommends: bubblewrap' -e '/^Priority:/a Homepage: http
   "$d/control/control"
 sed -i -e 's/^Description: .*/Description: Nebula: run several coding agents on your own machine/' "$d/control/control"
 cat >>"$d/control/control" <<'EOF2'
- The Marv desktop by FloLogix AI: see what each coding agent is doing, what
+ Nebula by FloLogix AI (formerly Marv OS): see what each coding agent is doing, what
  needs you, and what happened while you were away. Built on the open-source
  Marv engine.
 EOF2
@@ -205,7 +205,7 @@ grep -qx "Version: $deb_version" "$x/control" || fail "$deb's version isn't $deb
 grep -qx 'Architecture: amd64' "$x/control" || fail "$deb isn't amd64"
 grep -qx 'Depends: .*libwebkit2gtk-4.1-0.*' "$x/control" || fail "$deb doesn't depend on WebKitGTK 4.1"
 files=$(tar -tf "$x"/data.tar.* | sed 's|^\./||')
-for f in usr/bin/marv-desktop usr/libexec/marv-os/marv usr/share/applications/Marv.desktop; do
+for f in usr/bin/marv-desktop usr/libexec/marv-os/marv usr/share/applications/Nebula.desktop; do
   printf '%s\n' "$files" | grep -qx "$f" || fail "$deb lacks $f (it has: $(printf '%s ' $files))"
 done
 echo "deb: $(printf '%s\n' "$files" | grep -vc '/$') files, /usr/bin/marv-desktop and its launcher entry"
@@ -243,7 +243,7 @@ fi
 step "SHA256SUMS, RELEASE_NOTES.md"
 (cd "$out" && sha256sum "$appimage" "$deb" "$cli" ${dmg:+"$dmg"} ${exe:+"$exe"} >SHA256SUMS && cat SHA256SUMS)
 
-if [ -n "$dmg" ]; then macos_line="Open \`$dmg\` and drag Marv to Applications."
+if [ -n "$dmg" ]; then macos_line="Open \`$dmg\` and drag Nebula to Applications."
 else macos_line="The macOS download isn't part of this build."; fi
 # A pre-release (1.0.0-beta.2) says so; a stable release doesn't.
 case $version in *-*) beta_line="- Pre-release: expect rough edges, and keep backups of work you care about.
