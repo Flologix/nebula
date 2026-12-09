@@ -347,7 +347,11 @@ fn gist(text: &str, max: usize) -> Option<String> {
         None => line.as_str(),
     };
     let line = line.trim();
-    Some(if line.chars().count() > max { format!("{}…", line.chars().take(max - 1).collect::<String>().trim_end()) } else { line.to_string() })
+    Some(if line.chars().count() > max {
+        format!("{}…", line.chars().take(max - 1).collect::<String>().trim_end())
+    } else {
+        line.to_string()
+    })
 }
 
 /// A chat's wrap-up line for the archive and ctrl+K: what the person first asked, and the gist of the agent's last
