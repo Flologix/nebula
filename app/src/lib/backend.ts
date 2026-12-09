@@ -27,6 +27,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 }
 import { rememberAgentNames } from "./harness";
 import type { PlanStatus } from "./plan";
+import type { WorkView } from "./work";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -860,6 +861,10 @@ export const desktop = {
   usageView: () => invoke<UsageView>("usage_view"),
   /** The agents' usage over the last `days` days, from their own history (in Marv OS or not): an estimate at list prices. */
   agentUsage: (days: number) => invoke<AgentUsage>("agent_usage", { days }),
+  /** Work by project over the last `days` days, in the person's days: `folders` show even with none; `roots` (the
+   * spaces) group the folders outside a git repository. */
+  projectWork: (days: number, folders: string[], roots: string[]) =>
+    invoke<WorkView>("project_work", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots }),
   /** Your click: a budget in dollars a day for everything, a folder or a chat; `usd` null removes it. */
   setBudget: (scope: "global" | "folder" | "chat", target: string | null, usd: number | null) =>
     invoke<UsageView>("set_budget", { scope, target, usd }),

@@ -16,3 +16,14 @@ export function reportsText(count: number): string {
   if (count === 0) return "No hang reports";
   return count === 1 ? "1 report" : `${count} reports`;
 }
+
+/** Active time as the person reads it: "45m", "3h 20m", "—" for none. */
+export const duration = (minutes: number) =>
+  minutes === 0 ? "—" : minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
+
+/** A project's last prompt, reply or commit, for its row: "now", "2h ago", "5d ago", "Nov 3", "no work yet". */
+export function lastWorked(lastMs: number | null): string {
+  if (lastMs === null) return "no work yet";
+  const words = ago(lastMs / 1000);
+  return /^\d+[mhd]$/.test(words) ? `${words} ago` : words;
+}

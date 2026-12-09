@@ -13,7 +13,10 @@ import {
   grantSpend,
 } from "../lib/backend";
 import { say } from "../lib/dialog";
+import { duration, lastWorked } from "../lib/format";
 import { harnessTitle } from "../lib/harness";
+import { MAX_LINES, WORK_METRICS, type WorkMetric, type WorkView, assignSlots, metricOf, metricText, sameSlots, topProjects } from "../lib/work";
+import { WorkChart } from "./WorkChart";
 
 /** Activity's state words (runtime-kernel §20.1). */
 export function stateWord(row: AgentRow): string {
@@ -212,6 +215,165 @@ export function AgentUsagePanel() {
 }
 
 /**
+ * Work by project: what the person and their agents did in each project over the days, from the agents' own history
+ * and git ([`work.rs`]), so a project that's had no work stands out and can get a chat. The chart draws one line a
+ * project for the metric picked: the top 3, 5 or 8 by it, or the ones the person picked (a row's swatch, a legend
+ * entry). The table under it is every project, the busiest first, the quiet ones last: the chart's numbers as text.
+ */
+export function ProjectWorkPanel({ folders, roots, onNewChat }: { folders: string[]; roots: string[]; onNewChat?: (folder: string) => void }) {
+  const [days, setDays] = useState(7);
+  const [view, setView] = useState<WorkView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = JSON.stringify([folders, roots]);
+  useEffect(() => {
+    let live = true;
+    const [f, r] = JSON.parse(key) as [string[], string[]];
+    const load = () =>
+      desktop.projectWork(days, f, r).then(
+        (v) => live && (setView(v), setError(null)),
+        (e) => live && setError(String(e)),
+      );
+    void load();
+    const timer = setInterval(load, 60_000);
+    return () => ((live = false), clearInterval(timer));
+  }, [days, key]);
+  const [metric, setMetric] = useState<WorkMetric>("activeMinutes");
+  const [top, setTop] = useState(5);
+  // The projects the person picked for the chart; null: the top ones by the metric.
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const [slots, setSlots] = useState<Record<string, number>>({});
+  const projects = view?.projects ?? [];
+  const shown = picked ? projects.filter((p) => picked.includes(p.folder)) : topProjects(projects, metric, top);
+  const shownFolders = shown.map((p) => p.folder);
+  // Colors follow the project, not its rank: survivors of a filter keep theirs (set during render, React's way of
+  // keeping something from the last render).
+  const nextSlots = assignSlots(slots, shownFolders);
+  if (!sameSlots(slots, nextSlots)) setSlots(nextSlots);
+  const toggle = (folder: string) => {
+    const now = shownFolders.includes(folder) ? shownFolders.filter((f) => f !== folder) : [...shownFolders, folder];
+    setPicked(now.slice(0, MAX_LINES));
+  };
+  return (
+    <div className="act-section project-work">
+      <div className="act-head">
+        <h3>Work by project</h3>
+        <span className="faint">your prompts, the agents' replies and active time, from each agent's history · lines from git</span>
+        <span className="segmented act-total" role="radiogroup" aria-label="Days">
+          {[7, 14, 30].map((d) => (
+            <button key={d} role="radio" aria-checked={days === d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>
+              {d} days
+            </button>
+          ))}
+        </span>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {view?.problems.map((p) => (
+        <p key={p} className="faint">
+          {p}
+        </p>
+      ))}
+      {!view && !error && <p className="faint">Reading the agents' history and git…</p>}
+      {view && projects.length === 0 && <p className="faint">No project work in these days.</p>}
+      {projects.length > 0 && (
+        <div className="work-controls">
+          <span className="segmented" role="radiogroup" aria-label="Measure">
+            {WORK_METRICS.map((m) => (
+              <button key={m.id} role="radio" aria-checked={metric === m.id} className={metric === m.id ? "on" : ""} onClick={() => setMetric(m.id)}>
+                {m.label}
+              </button>
+            ))}
+          </span>
+          <span className="segmented" role="radiogroup" aria-label="Projects in the chart">
+            {[3, 5, 8].map((n) => (
+              <button key={n} role="radio" aria-checked={!picked && top === n} className={!picked && top === n ? "on" : ""} onClick={() => (setTop(n), setPicked(null))}>
+                Top {n}
+              </button>
+            ))}
+            {picked && (
+              <button role="radio" aria-checked className="on" title="The projects you picked: Top N goes back to the busiest">
+                Picked {picked.length}
+              </button>
+            )}
+          </span>
+        </div>
+      )}
+      {view && projects.length > 0 && shown.length === 0 && (
+        <p className="faint">{picked ? "Pick projects in the table to chart them." : "None of these projects has any of this in these days."}</p>
+      )}
+      {view && shown.length > 0 && (
+        <>
+          {shown.length > 1 && (
+            <div className="work-legend">
+              {shown.map((p) => (
+                <button key={p.folder} className="work-legend-item" title={`${p.folder}: click to take it off the chart`} onClick={() => toggle(p.folder)}>
+                  <span className="work-swatch" style={{ background: `var(--series-${(nextSlots[p.folder] ?? 0) + 1})` }} />
+                  {p.folder.split(/[\\/]/).pop()}
+                  <span className="faint">{metricText(metricOf(p, metric), metric)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <WorkChart projects={shown} slots={nextSlots} metric={metric} dayStarts={view.dayStarts} />
+        </>
+      )}
+      {projects.length > 0 && (
+        <table className="act-table">
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Last worked</th>
+              <th title="What you typed to the agents">Prompts</th>
+              <th title="The agents' answers and steps">Replies</th>
+              <th title="The 5-minute stretches with a prompt or a reply in them">Active</th>
+              <th title="Lines added and removed in commits on the local branches (lockfiles, assets and generated files left out)">Lines</th>
+              {onNewChat && <th />}
+            </tr>
+          </thead>
+          <tbody>
+            {projects.map((p) => (
+              <tr key={p.folder} className={`act-row${p.activeMinutes === 0 ? " quiet" : ""}`}>
+                <td className="act-name" title={p.folder}>
+                  <button
+                    className={`work-pick${shownFolders.includes(p.folder) ? " on" : ""}`}
+                    title={shownFolders.includes(p.folder) ? "Take it off the chart" : shown.length >= MAX_LINES ? `The chart shows ${MAX_LINES} at most` : "Show it on the chart"}
+                    disabled={!shownFolders.includes(p.folder) && shown.length >= MAX_LINES}
+                    style={shownFolders.includes(p.folder) ? { background: `var(--series-${(nextSlots[p.folder] ?? 0) + 1})` } : undefined}
+                    onClick={() => toggle(p.folder)}
+                    aria-pressed={shownFolders.includes(p.folder)}
+                  />
+                  {p.folder.split(/[\\/]/).pop()}
+                  {p.agents.length > 0 && <span className="act-kind">{p.agents.map(harnessTitle).join(", ")}</span>}
+                </td>
+                <td>{lastWorked(p.lastMs)}</td>
+                <td>{p.prompts || "—"}</td>
+                <td>{p.replies || "—"}</td>
+                <td>{duration(p.activeMinutes)}</td>
+                <td title={`${p.commits} ${p.commits === 1 ? "commit" : "commits"}`}>
+                  {p.added || p.removed ? (
+                    <>
+                      <span className="work-added">+{tokens(p.added)}</span> <span className="work-removed">−{tokens(p.removed)}</span>
+                    </>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+                {onNewChat && (
+                  <td className="act-actions">
+                    <button className="icon-btn" title="Start a chat in this project" onClick={() => onNewChat(p.folder)}>
+                      +
+                    </button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/**
  * Activity (runtime-kernel §20.1, O1): every agent on this computer, by folder, from the kernel (their doors), never
  * this page's guess: what each is doing, what its process uses, what it spent today, and the person's signals. For
  * the person's eyes only: nothing here is offered to a model. (About moved to Settings; the kernel's log and the
@@ -221,9 +383,15 @@ export function Activity({
   onOpen,
   chats,
   todayUsd,
+  roots,
+  onNewChat,
 }: {
   onOpen: (chat: string) => void;
   chats: ChatRecord[];
+  /** The spaces' folders: work outside a git repository is grouped by the top folder under one. */
+  roots: string[];
+  /** Starts a chat in a project folder (from a quiet project's row). */
+  onNewChat?: (folder: string) => void;
   /** Today's spend, as the top bar says it (one total, not two that disagree). */
   todayUsd: number | null;
 }) {
@@ -281,6 +449,7 @@ export function Activity({
           ))}
         </table>
       )}
+      <ProjectWorkPanel folders={[...new Set(chats.map((c) => c.folder))].sort()} roots={roots} onNewChat={onNewChat} />
       <AgentUsagePanel />
     </section>
   );

@@ -28,6 +28,7 @@ mod tree;
 mod triage;
 mod update;
 mod watchdog;
+mod work;
 mod worktrees;
 
 use std::collections::HashMap;
@@ -4488,6 +4489,24 @@ async fn agent_usage(days: u64) -> Result<agent_usage::AgentUsage, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Work by project over the last `days` days (1 to 90), for Activity ([`work`]): prompts, replies, active time and
+/// git's lines in each project, `folders` (the person's chat folders) shown even with none, `roots` (their spaces)
+/// grouping the folders outside a repository. `offset_minutes` is the
+/// person's time zone, east of UTC positive, so a day is theirs. Read off the main thread, like [`agent_usage`].
+#[tauri::command]
+async fn project_work(
+    days: u64,
+    offset_minutes: i64,
+    folders: Vec<String>,
+    roots: Vec<String>,
+) -> Result<work::WorkView, String> {
+    let days = days.clamp(1, 90);
+    let offset_ms = offset_minutes.clamp(-14 * 60, 14 * 60) * 60_000;
+    tokio::task::spawn_blocking(move || work::read(&marv_session::paths::home_dir(), days, now_ms(), offset_ms, &folders, &roots))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The person's click in the Usage view: a budget in dollars a day for everything (`global`), a folder or a chat;
 /// `usd` none removes it. Only ever set here, by the person (or `marv kernel budget` at a terminal).
 #[tauri::command]
@@ -5026,6 +5045,7 @@ pub fn run() {
             set_grant_cap,
             usage_view,
             agent_usage,
+            project_work,
             set_budget,
             chat_signal,
             stop_team,

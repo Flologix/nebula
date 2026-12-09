@@ -462,7 +462,7 @@ function Desktop() {
 
   // Another space: its own folder, chats and apps, back where you left it (renaming one keeps the view), or at
   // `target`.
-  function toSpace(next: AppInfo, target?: { folder: string; chatId: string }) {
+  function toSpace(next: AppInfo, target?: { folder: string; chatId: string | null }) {
     const was = info?.active;
     setInfo(next);
     if (next.active === was) return;
@@ -494,18 +494,25 @@ function Desktop() {
       setChatId(target.id);
       return;
     }
+    toFolder(target.folder, target.id);
+  }
+
+  // A folder anywhere, in Folders: its space, the folder, and the chat (`null`: a new chat there). False when no space
+  // holds it.
+  function toFolder(path: string, chatId: string | null): boolean {
     const space = info!.spaces
-      .filter((s) => relUnder(target.folder, s.root) !== null)
+      .filter((s) => relUnder(path, s.root) !== null)
       .sort((a, b) => b.root.length - a.root.length)[0];
-    if (!space) return;
+    if (!space) return false;
     setPlace("folders");
-    const rel = relUnder(target.folder, space.root) ?? "";
+    const rel = relUnder(path, space.root) ?? "";
     if (space.id === info!.active && samePath(info!.root ?? "", space.root)) {
       setFolder(rel);
-      setChatId(target.id);
+      setChatId(chatId);
     } else {
-      desktop.switchSpace(space.id).then((next) => toSpace(next, { folder: rel, chatId: target.id }), (e) => void say(String(e), { title: "Marv" }));
+      desktop.switchSpace(space.id).then((next) => toSpace(next, { folder: rel, chatId }), (e) => void say(String(e), { title: "Marv" }));
     }
+    return true;
   }
   jump.current = jumpTo;
   const openChat = (id: string) => {
@@ -719,7 +726,15 @@ function Desktop() {
           />
         </AccountGate>
       )}
-      {place === "activity" && <Activity onOpen={openChat} chats={chats} todayUsd={usage ? usage.todayUsd : null} />}
+      {place === "activity" && (
+        <Activity
+          onOpen={openChat}
+          chats={chats}
+          todayUsd={usage ? usage.todayUsd : null}
+          roots={(info?.spaces ?? []).map((s) => s.root)}
+          onNewChat={(folder) => void (toFolder(folder, null) || say(`${folder} isn't in one of your spaces.`, { title: "Marv" }))}
+        />
+      )}
       {place === "apps" && (
         <Apps
           folder={spaceFolder}

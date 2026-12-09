@@ -30,11 +30,28 @@
   --r-lg: 8px;
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
   color-scheme: light;
+  /* Charts' series, in this order (each next to colors it can be told from, colorblind too; checked on --paper). */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
 }
 
 /* Light is the default (paper, as asked for); dark is there for a future theme switch. */
 :root[data-theme="dark"] {
   --paper: #100f0f;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
   --bg-2: #1c1b1a;
   --ui: #282726;
   --ui-2: #343331;
@@ -2090,8 +2107,173 @@ img.flai {
   margin-top: 24px;
 }
 
-.agent-usage .act-head h3 {
+.agent-usage .act-head h3,
+.project-work .act-head h3 {
   margin: 0;
+}
+
+/* Work by project: the metric and how many projects, then the legend, the chart and the table. */
+.work-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.work-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.work-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--tx);
+  font: inherit;
+  cursor: pointer;
+}
+
+.work-legend-item:hover {
+  text-decoration: line-through;
+}
+
+.work-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.work-chart {
+  position: relative;
+  margin-bottom: 16px;
+}
+
+.work-chart svg {
+  display: block;
+  overflow: visible;
+}
+
+.work-grid {
+  stroke: var(--ui-2);
+  stroke-width: 1;
+}
+
+.work-axis,
+.work-end {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--tx-3);
+}
+
+.work-end {
+  fill: var(--tx-2);
+}
+
+.work-end-key {
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.work-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* A ring of the page's color, so overlapping dots stay apart. */
+.work-dot {
+  stroke: var(--paper);
+  stroke-width: 2;
+}
+
+.work-crosshair {
+  stroke: var(--tx-3);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.work-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.work-tip {
+  position: absolute;
+  top: 8px;
+  min-width: 160px;
+  padding: 8px 10px;
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r);
+  background: var(--paper);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.work-tip-day {
+  margin-bottom: 4px;
+  color: var(--tx-2);
+}
+
+.work-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tx);
+}
+
+.work-tip-value {
+  margin-left: auto;
+  padding-left: 12px;
+}
+
+/* A row's chart switch: its line's color when on, an empty box when off. */
+.work-pick {
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  padding: 0;
+  border: 1px solid var(--ui-3);
+  border-radius: 2px;
+  background: none;
+  vertical-align: -1px;
+  cursor: pointer;
+}
+
+.work-pick.on {
+  border-color: transparent;
+}
+
+.work-pick:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.project-work tr.quiet td {
+  color: var(--tx-3);
+}
+
+.project-work tr.quiet td.act-name {
+  color: var(--tx-2);
+}
+
+.work-added {
+  color: var(--green);
+}
+
+.work-removed {
+  color: var(--red);
 }
 
 /* The agents' cost by day: one bar a day, the tallest the busiest. */

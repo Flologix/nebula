@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-const DAY_MS: u64 = 86_400_000;
+pub(crate) const DAY_MS: u64 = 86_400_000;
 
 /// One request's tokens, as an agent's history tells them.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -253,7 +253,7 @@ fn opencode_requests(db: &Path, since_ms: u64) -> Result<Vec<Request>, String> {
 }
 
 /// The files the agents' histories are in, changed since `since_ms`.
-fn history_files(home: &Path, since_ms: u64) -> Vec<(&'static str, PathBuf)> {
+pub(crate) fn history_files(home: &Path, since_ms: u64) -> Vec<(&'static str, PathBuf)> {
     let mut found = Vec::new();
     let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
     let codex_dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
@@ -277,7 +277,7 @@ fn walk(dir: &Path, depth: u32, since_ms: u64, each: &mut dyn FnMut(PathBuf)) {
     }
 }
 
-fn modified_ms(path: &Path) -> u64 {
+pub(crate) fn modified_ms(path: &Path) -> u64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
