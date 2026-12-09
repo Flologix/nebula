@@ -1,4 +1,4 @@
-# Marv OS release: builds the Linux, macOS and Windows packages, smoke-tests them and, when not a dry run, publishes
+# Nebula release: builds the Linux, macOS and Windows packages, smoke-tests them and, when not a dry run, publishes
 # a prerelease with the binaries only to Flologix/marv-os-releases. Started by hand (Actions > Kernel release > Run
 # workflow); a dry run is the default. Publishing needs the repository secret RELEASES_TOKEN: a fine-grained token with
 # Contents: read and write on Flologix/marv-os-releases only. Forks have neither and cannot publish.
@@ -127,7 +127,7 @@ jobs:
           npx tauri build --bundles app,dmg --config "{\"version\":\"$VERSION\"}"
       - name: Smoke test
         run: |
-          app=target/release/bundle/macos/Marv.app
+          app=target/release/bundle/macos/Nebula.app
           # The app's own binary by name: Contents/MacOS also holds lazygit.
           exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           bin="$app/Contents/MacOS/$exe"
@@ -210,7 +210,7 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "publish=$publish" >>"$GITHUB_OUTPUT"
-          echo "Marv OS $version ${publish:-(dry run)}"
+          echo "Nebula $version ${publish:-(dry run)}"
       - name: Checks (quick)
         run: scripts/marv-os-check.sh --quick
       - name: Build, smoke-test and publish

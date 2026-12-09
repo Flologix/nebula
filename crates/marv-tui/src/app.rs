@@ -228,7 +228,7 @@ pub struct AppOptions {
     /// 0 skips the splash.
     pub splash_ms: u64,
     pub render: crate::render_options::RenderOptions,
-    /// marv-rs: the welcome's martian holds still (`MARV_STILL`, set by Marv OS). Its terminal reads as idle once
+    /// marv-rs: the welcome's martian holds still (`MARV_STILL`, set by Nebula). Its terminal reads as idle once
     /// quiet, and a waving martian never went quiet: a team member's first task waited for that forever.
     pub still: bool,
 }
@@ -3799,7 +3799,7 @@ mod tests {
 
     // --- the loop's wake-ups (Marv #68) ---
 
-    /// `MARV_STILL` (Marv OS): the welcome's martian holds still, so an idle Marv draws nothing and its terminal goes
+    /// `MARV_STILL` (Nebula): the welcome's martian holds still, so an idle Marv draws nothing and its terminal goes
     /// quiet (a team member's first task waits for that).
     #[test]
     fn a_still_martian_never_wakes_the_loop() {

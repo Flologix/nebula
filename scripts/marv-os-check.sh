@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Marv OS: every check a change must pass, the same locally and in CI (ci.yml).
+# Nebula: every check a change must pass, the same locally and in CI (ci.yml).
 #   scripts/marv-os-check.sh           everything
 #   scripts/marv-os-check.sh --quick   fmt, clippy and the Rust tests only (no oracle, no desktop page)
 # Uses a TMPDIR under /tmp (Unix socket paths have a 107-byte limit) and removes it after.

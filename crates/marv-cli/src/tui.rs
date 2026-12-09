@@ -1388,7 +1388,7 @@ impl Bridge {
 
     /// The App's options: the welcome banner, the status bar, the splash.
     pub fn app_options(&self, splash_ms: u64) -> AppOptions {
-        // marv-rs: Marv OS runs Marv in a terminal it watches for quiet (`MARV_STILL`): the martian holds still there.
+        // marv-rs: Nebula runs Marv in a terminal it watches for quiet (`MARV_STILL`): the martian holds still there.
         let still = std::env::var_os("MARV_STILL").is_some_and(|v| !v.is_empty() && v != "0");
         AppOptions { welcome: self.welcome(), status: self.status_info(), splash_ms, render: Default::default(), still }
     }
@@ -1545,7 +1545,7 @@ impl Bridge {
         self.activity.report();
     }
 
-    /// Marv OS's chat terminals: that chat's own session (`MARV_RESUME_ID`), before the UI starts; a session that isn't
+    /// Nebula's chat terminals: that chat's own session (`MARV_RESUME_ID`), before the UI starts; a session that isn't
     /// there (gone, or never saved) leaves a new one, said.
     pub async fn resume_id(&self, id: &str) {
         match self.session.resume(ResumeTarget::Id(id.to_string())).await {
@@ -3635,7 +3635,7 @@ pub async fn run(
     if let Some((text, is_error)) = mesh_note {
         let _ = notes.send(system(printable(&text), is_error));
     }
-    // Marv OS runs a chat's Marv as `marv` in a terminal: it names the chat's session to continue (`-c` would take the
+    // Nebula runs a chat's Marv as `marv` in a terminal: it names the chat's session to continue (`-c` would take the
     // latest in the folder, a teammate's when two Marvs work there), and a file to write this one's id to, which it
     // keeps for the chat.
     let resume_id = std::env::var("MARV_RESUME_ID").ok().filter(|id| !id.trim().is_empty());

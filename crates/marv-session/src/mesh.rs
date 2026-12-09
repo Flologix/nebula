@@ -1111,7 +1111,7 @@ impl MeshAccess {
 /// chat's model has, wires asked of the person through `approver`. Its mail is never clean: nobody registers a turn
 /// for that plug, so the switchboard can't vouch for what the harness read (`Switchboard`'s `clean_of`).
 ///
-/// Consistency finding H20: then the rest of Marv OS's own tools a Marv member has: the team board
+/// Consistency finding H20: then the rest of Nebula's own tools a Marv member has: the team board
 /// ([`crate::board`]), `chat_read` ([`crate::chat_read`]) and, where the host has timers (Marv desktop), `wake_me`
 /// ([`crate::timers`], refused without the chat's grant). They run in Marv with the same checks; what the harness's
 /// calls carry from one to the next (the taint, whether the turn is the person's) is its host's to keep
@@ -1153,7 +1153,7 @@ pub fn harness_specs() -> Vec<marv_core::ToolSpec> {
     specs.extend(marv_mesh::board::board_specs());
     specs.push(marv_mesh::chat_read::spec());
     specs.push(crate::timers::wake_me_spec());
-    // Marv OS's agent chats also hand tasks to other agents (`crate::delegate`; the host's, when it has them).
+    // Nebula's agent chats also hand tasks to other agents (`crate::delegate`; the host's, when it has them).
     specs.extend(crate::delegate::specs());
     specs
 }

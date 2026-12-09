@@ -30,7 +30,7 @@ export function AccountGate({
       <h2>Sign up free to use {feature}</h2>
       <p className="muted">{pitch}</p>
       <MarvPlanSignIn onSignedIn={() => void desktop.info().then(onInfo)} />
-      <p className="faint small">A free account: no card, nothing to pay. Everything else in Marv OS works without one.</p>
+      <p className="faint small">A free account: no card, nothing to pay. Everything else in Nebula works without one.</p>
     </div>
   );
 }

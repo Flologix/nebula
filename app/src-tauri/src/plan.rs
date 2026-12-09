@@ -44,11 +44,11 @@ pub fn base_url(env: Option<String>) -> String {
     env.map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).unwrap_or_else(|| DEFAULT_URL.into())
 }
 
-/// This device as the server lists it: "Marv OS on <hostname>" (at most 80 characters).
+/// This device as the server lists it: "Nebula on <hostname>" (at most 80 characters).
 pub fn device_name(host: &str) -> String {
     let host = marv_core::printable(host).split_whitespace().collect::<Vec<_>>().join(" ");
     let host = if host.is_empty() { "this computer".to_string() } else { host };
-    format!("Marv OS on {host}").chars().take(80).collect()
+    format!("Nebula on {host}").chars().take(80).collect()
 }
 
 /// The machine's name, for [`device_name`].
@@ -862,7 +862,7 @@ pub async fn use_plan_key(ctx: &Ctx) -> Result<(), String> {
     })?;
     let models = me.models.ok_or("Your plan doesn't include models.")?;
     if some_key(ctx.keys.env.as_deref()).is_some_and(|k| k != models.api_key) {
-        return Err("OPENROUTER_API_KEY is set where Marv OS started, and it comes first. Unset it to use the plan's key.".into());
+        return Err("OPENROUTER_API_KEY is set where Nebula started, and it comes first. Unset it to use the plan's key.".into());
     }
     put_plan_key(&ctx.dir, &models.api_key)
 }
@@ -1082,10 +1082,10 @@ mod tests {
 
     #[test]
     fn device_names_and_inputs() {
-        assert_eq!(device_name("ws-1"), "Marv OS on ws-1");
-        assert_eq!(device_name(""), "Marv OS on this computer");
+        assert_eq!(device_name("ws-1"), "Nebula on ws-1");
+        assert_eq!(device_name(""), "Nebula on this computer");
         assert_eq!(device_name(&"x".repeat(200)).chars().count(), 80);
-        assert_eq!(device_name("a\u{1b}[31mb\nc"), "Marv OS on ab c");
+        assert_eq!(device_name("a\u{1b}[31mb\nc"), "Nebula on ab c");
         assert_eq!(check_code(" 123 456 "), Ok("123456".into()));
         assert!(check_code("12345").is_err() && check_code("abcdef").is_err());
         assert_eq!(check_email(" a@b.co "), Ok("a@b.co".into()));
@@ -1231,8 +1231,7 @@ mod tests {
         }))
         .await;
         let dir = tempfile::tempdir().unwrap();
-        let (status, installed) =
-            login_verify(&ctx(dir.path(), &base), "a@b.co", "123456", "Marv OS on ws", false).await.unwrap();
+        let (status, installed) = login_verify(&ctx(dir.path(), &base), "a@b.co", "123456", "Nebula on ws", false).await.unwrap();
         assert_eq!(installed, None);
         assert!(status.signed_in && status.online && !status.has_models);
         assert_eq!((status.plan.as_deref(), status.licence, status.effective.as_str()), (Some("free"), "none", "free"));
@@ -1279,7 +1278,7 @@ mod tests {
         let opened = Arc::new(Mutex::new(None));
         let grant: &'static str = Box::leak(format!("code={}", "a".repeat(64)).into_boxed_str());
         let (status, _) =
-            oauth_login(&ctx(dir.path(), &base), "google", "Marv OS on ws", true, browser(grant, opened.clone())).await.unwrap();
+            oauth_login(&ctx(dir.path(), &base), "google", "Nebula on ws", true, browser(grant, opened.clone())).await.unwrap();
         assert_eq!((status.email.as_deref(), status.plan.as_deref()), (Some("g@b.co"), Some("free")));
         assert_eq!(read_plan(dir.path()).unwrap().token, TOKEN);
         let start = opened.lock().unwrap().clone().unwrap();
@@ -1292,7 +1291,7 @@ mod tests {
         let verifier = finish.body["verifier"].as_str().unwrap().to_string();
         let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
         assert_eq!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref()), challenge);
-        assert_eq!(finish.body["device"], "Marv OS on ws");
+        assert_eq!(finish.body["device"], "Nebula on ws");
     }
 
     #[tokio::test]
@@ -1329,10 +1328,10 @@ mod tests {
         let ctx = ctx(dir.path(), &base);
 
         login_start(&ctx, "a@b.co").await.unwrap();
-        let wrong = login_verify(&ctx, "a@b.co", "000000", "Marv OS on ws", false).await.unwrap_err();
+        let wrong = login_verify(&ctx, "a@b.co", "000000", "Nebula on ws", false).await.unwrap_err();
         assert_eq!(wrong, "That code <b>isn't right</b>.", "the server's words as plain printable text");
 
-        let (status, installed) = login_verify(&ctx, "a@b.co", "123 456", "Marv OS on ws", true).await.unwrap();
+        let (status, installed) = login_verify(&ctx, "a@b.co", "123 456", "Nebula on ws", true).await.unwrap();
         // Who signs in, and the person's tick for product emails (only when they gave it: the wrong code went false).
         let verifies: Vec<Seen> = seen.lock().unwrap().iter().filter(|r| r.path == "/login/verify").cloned().collect();
         assert_eq!(
@@ -1355,7 +1354,7 @@ mod tests {
             seen.lock().unwrap().iter().find(|s| s.path == "/login/verify" && s.body["code"] == "123456").cloned().unwrap();
         assert_eq!(
             verify.body,
-            json!({ "email": "a@b.co", "code": "123456", "device": "Marv OS on ws", "client": "marv-os", "marketing": true })
+            json!({ "email": "a@b.co", "code": "123456", "device": "Nebula on ws", "client": "marv-os", "marketing": true })
         );
 
         let file = read_plan(dir.path()).unwrap();

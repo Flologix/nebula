@@ -42,8 +42,8 @@ pub fn find_program(name: &str, home_dirs: &[&str]) -> Option<PathBuf> {
     if cfg!(windows) {
         dirs.extend(std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm")));
         dirs.push(home.join("scoop").join("shims"));
-        // Where winget links the programs it installs (Install in Marv OS's agent picker uses it). It joins the PATH
-        // only of programs started after the install, so a running Marv OS looks here itself.
+        // Where winget links the programs it installs (Install in Nebula's agent picker uses it). It joins the PATH
+        // only of programs started after the install, so a running Nebula looks here itself.
         dirs.extend(std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Microsoft").join("WinGet").join("Links")));
         // fnm's default Node (npm's global programs) and mise's shims, which a Start-menu launch may not have on its PATH.
         dirs.extend(std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("fnm").join("aliases").join("default")));

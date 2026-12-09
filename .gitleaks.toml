@@ -1,6 +1,6 @@
 # Gitleaks configuration: the default rules, plus an allowlist of known test fixtures.
 # Every entry below is made-up text that tests use to prove Marv hides or refuses secrets. None is a real credential.
-title = "Marv OS"
+title = "Nebula"
 
 [extend]
 useDefault = true

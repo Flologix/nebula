@@ -211,7 +211,7 @@ fn opencode_conversation(home: &Path, dir: &Path) -> Result<Vec<Said>, String> {
 }
 
 /// What chat's agent `agent` said with the person in `dir` (its session `session` where it keeps one by id); `None`:
-/// Marv OS can't read this agent's history.
+/// Nebula can't read this agent's history.
 pub fn conversation(agent: &str, session: Option<&str>, dir: &Path, home: &Path, marv_dir: &Path) -> Option<Vec<Said>> {
     let read = |p: &Path| std::fs::read_to_string(p).ok();
     match agent {
@@ -287,7 +287,7 @@ fn render(messages: &[Said], from: &str) -> String {
 pub fn handoff_text(from: &str, messages: Option<&[Said]>, full_path: &Path) -> (String, String) {
     let Some(messages) = messages.filter(|m| !m.is_empty()) else {
         let text = format!(
-            "# Taking over this chat from {from}\n\nThe person was working in this folder with {from}, whose conversation Marv OS can't read. Ask the person where things stand before you change anything.\n"
+            "# Taking over this chat from {from}\n\nThe person was working in this folder with {from}, whose conversation Nebula can't read. Ask the person where things stand before you change anything.\n"
         );
         return (text, String::new());
     };

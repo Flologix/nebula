@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Marv OS release: builds the CLI and the desktop with the kernel, smoke-tests them, and writes what a
+# Nebula release: builds the CLI and the desktop with the kernel, smoke-tests them, and writes what a
 # release on the public binaries-only repo Flologix/marv-os-releases holds. kernel-release.yml runs it in CI, started by hand; it runs the same locally.
 #
 #   scripts/marv-os-release.sh <version> [--publish]
@@ -162,7 +162,7 @@ sed -i -e 's/^Package: .*/Package: marv-os/' -e "s/^Version: .*/Version: $deb_ve
   -e 's/^Maintainer: .*/Maintainer: FloLogix AI/' -e '/^ (none)$/d' "$d/control/control"
 sed -i -e '/^Depends:/a Recommends: bubblewrap' -e '/^Priority:/a Homepage: https://github.com/Flologix/marv-os-releases' \
   "$d/control/control"
-sed -i -e 's/^Description: .*/Description: Marv OS: run several coding agents on your own machine/' "$d/control/control"
+sed -i -e 's/^Description: .*/Description: Nebula: run several coding agents on your own machine/' "$d/control/control"
 cat >>"$d/control/control" <<'EOF2'
  The Marv desktop by FloLogix AI: see what each coding agent is doing, what
  needs you, and what happened while you were away. Built on the open-source
@@ -251,7 +251,7 @@ case $version in *-*) beta_line="- Pre-release: expect rough edges, and keep bac
 if [ -n "$exe" ]; then windows_line="Run \`$exe\` and follow the installer."
 else windows_line="The Windows download isn't part of this build."; fi
 {
-  echo "# Marv OS $version"
+  echo "# Nebula $version"
   echo
   echo "Released $(date -u +%Y-%m-%d). Built on the open-source Marv engine $engine."
   echo
@@ -274,16 +274,16 @@ else windows_line="The Windows download isn't part of this build."; fi
 
 $macos_line
 
-The app isn't signed yet, so macOS won't open it straight away: drag Marv to Applications first and open it. When macOS
+The app isn't signed yet, so macOS won't open it straight away: drag Nebula to Applications first and open it. When macOS
 says it could not verify the app, go to System Settings > Privacy & Security and click Open Anyway (or run
-\`xattr -dr com.apple.quarantine /Applications/Marv.app\`). After that it opens normally.
+\`xattr -dr com.apple.quarantine /Applications/Nebula.app\`). After that it opens normally.
 
 ## Install (Windows x64)
 
 $windows_line
 
 The installer isn't signed yet, so Windows SmartScreen asks before the first run: choose More info, then Run anyway.
-Marv OS on Windows has no command sandbox yet: agents and commands reach what your user account can, and each change
+Nebula on Windows has no command sandbox yet: agents and commands reach what your user account can, and each change
 is asked first. Git for Windows is needed for the Git tab, turns and worktrees (Marv offers to install it).
 
 Check the downloads first: \`sha256sum -c SHA256SUMS --ignore-missing\`.
@@ -316,6 +316,6 @@ if gh release view "$tag" -R "$releases_repo" >/dev/null 2>&1; then
   fail "$releases_repo already has a release $tag"
 fi
 pre=(); case $version in *-*) pre=(--prerelease) ;; esac
-(cd "$out" && gh release create "$tag" -R "$releases_repo" "${pre[@]}" --title "Marv OS $version" \
+(cd "$out" && gh release create "$tag" -R "$releases_repo" "${pre[@]}" --title "Nebula $version" \
   --notes-file RELEASE_NOTES.md "$appimage" "$deb" "$cli" ${dmg:+"$dmg"} ${exe:+"$exe"} SHA256SUMS)
 step "published: https://github.com/$releases_repo/releases/tag/$tag"

@@ -36,6 +36,21 @@ const THEME = {
   brightWhite: "#FFFCF0",
 };
 
+/** The same colors on Nebula's deep space, so a terminal sits in the page instead of a black hole in it. */
+const NEBULA_THEME = {
+  ...THEME,
+  background: "#0C0A1F",
+  black: "#0C0A1F",
+  foreground: "#EBE7FF",
+  cursor: "#EBE7FF",
+  selectionBackground: "#3A3166",
+  blue: "#7F95FF",
+  magenta: "#B98CFF",
+  brightBlack: "#6A6394",
+};
+
+const termTheme = () => (document.documentElement.dataset.theme === "nebula" ? NEBULA_THEME : THEME);
+
 const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 export type TermMessage = { data?: string; exit?: boolean };
@@ -57,6 +72,10 @@ interface Kept {
 }
 
 const kept = new Map<string, Kept>();
+// A theme switch recolors every kept terminal, shown or not.
+new MutationObserver(() => {
+  for (const k of kept.values()) k.term.options.theme = termTheme();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 // Development builds only: the kept terminals, for the user-flow harness's measurements (marv-os-sim).
 if (import.meta.env.DEV) (window as unknown as { __marvTerms: Map<string, Kept> }).__marvTerms = kept;
 
@@ -110,7 +129,7 @@ export function TermView({
       const term = new XTerm({
         fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim() || "monospace",
         fontSize: 12,
-        theme: THEME,
+        theme: termTheme(),
         scrollback,
         cursorBlink: false,
       });

@@ -369,7 +369,7 @@ async fn fetched_in_sandbox(root: &std::path::Path, forwards: Vec<marv_tools::Pr
 }
 
 /// **Another chat's process in the same folder is reached without network, and only there**: a team's lead checking
-/// the devserver's server asked for `network: true` (Marv OS simulation, 2026-11-08), which also tainted its chat. A
+/// the devserver's server asked for `network: true` (Nebula simulation, 2026-11-08), which also tainted its chat. A
 /// chat in another folder still can't reach it.
 ///
 /// Proven: `ProcessManager::forwards` returning only its own manager's ports → failed (UNREACHABLE for the neighbour).

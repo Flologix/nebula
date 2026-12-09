@@ -1,4 +1,4 @@
-//! Handing a task to another coding agent (Marv OS's agent chats): `delegate` starts a new chat in the same folder run
+//! Handing a task to another coding agent (Nebula's agent chats): `delegate` starts a new chat in the same folder run
 //! by the agent named (Claude Code, Codex, OpenCode, Marv…), with the task as its first message; `delegate_wait`
 //! waits for its turn to end and says its reply; `delegate_cancel` stops it. The host does the work ([`Delegates`]:
 //! Marv desktop's, for one chat); without one these tools aren't offered.

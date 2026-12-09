@@ -1,6 +1,6 @@
 # Gmail, Google Calendar and Google Drive
 
-Marv OS connects to Google's own MCP servers for Gmail, Calendar and Drive. Google doesn't let apps sign in to these
+Nebula connects to Google's own MCP servers for Gmail, Calendar and Drive. Google doesn't let apps sign in to these
 servers with a shared client, so you create a small OAuth client in your own Google Cloud project once. It takes about
 ten minutes, and Calendar and Drive reuse the same client.
 
@@ -60,7 +60,7 @@ http://127.0.0.1:53682/callback
 http://localhost:53682/callback
 ```
 
-## 5. Connect it in Marv OS
+## 5. Connect it in Nebula
 
 1. Open **Apps › Gmail** (or Calendar, or Drive).
 2. Paste the **Client ID** and **Client secret**, then click **Sign in with Google**.
@@ -81,16 +81,16 @@ question in the chat as **"gmail asks: …"**:
 - **Always**: Google stops asking for this tool (it remembers, not Marv).
 - **No**: the agent is told you didn't allow it.
 
-The question is always yours to answer, even in yolo. Trashing mail asks every time. This needs Marv OS 1.0.3 or
+The question is always yours to answer, even in yolo. Trashing mail asks every time. This needs Nebula 1.0.3 or
 later; before it, Google held back the subject and text of those emails.
 
 ## Claude Code chats
 
-Claude Code chats in Marv OS see the same apps. Once Marv is signed in to Gmail, Calendar or Drive, Marv serves them to
+Claude Code chats in Nebula see the same apps. Once Marv is signed in to Gmail, Calendar or Drive, Marv serves them to
 Claude Code itself, through its own login: there's nothing to sign in to in Claude Code. When Google asks first, the
 question shows in Claude Code's terminal ("MCP server "gmail" requests your input"), with Google's own choices; pick
 **Allow once** (or **Always allow this tool**) and **Accept**. **Don't allow** is chosen to start with, and Esc counts
-as no. This needs a Marv OS release with this fix; before it, Google's question was cancelled without being shown and
+as no. This needs a Nebula release with this fix; before it, Google's question was cancelled without being shown and
 the agent said the read was declined.
 
 An app Marv isn't signed in to is left to Claude Code: type `/mcp` in a Claude Code chat, pick it, then
@@ -104,7 +104,7 @@ An app Marv isn't signed in to is left to Claude Code: type `/mcp` in a Claude C
 | `Error 403: access_denied`, "has not completed the Google verification process" | Add your address under **Audience › Test users** (step 3). |
 | `Error 400: redirect_uri_mismatch` | The client is a Web application: add both redirect URIs (step 4), or create a Desktop app client. |
 | `admin_policy_enforced` or "blocked by your administrator" | Your Workspace admin restricts third-party apps: ask them to allow your client ID, or to set it up as Internal. |
-| Senders and dates only: "withheld under its data-protection policy" | Update to Marv OS 1.0.3 or later and ask in a Marv chat; allow when Google asks. |
-| Claude Code: "Action canceled. The user declined the confirmation request." | Sign in to the app in Marv (Apps › Gmail) and update Marv OS, then open a new Claude Code chat: the question then shows in its terminal. |
-| Claude Code says `client_secret is missing` | Update to Marv OS 1.0.2 or later, then open a new Claude Code chat. |
+| Senders and dates only: "withheld under its data-protection policy" | Update to Nebula 1.0.3 or later and ask in a Marv chat; allow when Google asks. |
+| Claude Code: "Action canceled. The user declined the confirmation request." | Sign in to the app in Marv (Apps › Gmail) and update Nebula, then open a new Claude Code chat: the question then shows in its terminal. |
+| Claude Code says `client_secret is missing` | Update to Nebula 1.0.2 or later, then open a new Claude Code chat. |
 | Gmail worked, then asks to sign in again after a week | Google expires logins for External apps in **Testing** after 7 days. Sign in again, or move the app to **In production** (Audience › Publish app). An unverified app in production still shows the warning screen but keeps the login. |

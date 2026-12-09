@@ -1,8 +1,8 @@
-# Prepares a GitHub-hosted ubuntu-24.04 runner for the Marv OS checks and release build: toolchains, bubblewrap with
+# Prepares a GitHub-hosted ubuntu-24.04 runner for the Nebula checks and release build: toolchains, bubblewrap with
 # user namespaces allowed, WebKitGTK for the desktop, xvfb for its launch test, and basedpyright for the pyright guard.
 # Used by ci.yml and kernel-release.yml.
 name: Hosted Linux setup
-description: Prepare a GitHub-hosted Ubuntu runner for the Marv OS checks and release build
+description: Prepare a GitHub-hosted Ubuntu runner for the Nebula checks and release build
 
 runs:
   using: composite

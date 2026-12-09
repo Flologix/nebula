@@ -1,4 +1,4 @@
-//! The update notice: Marv OS says when a newer release is out, with a link to the download page. Nothing is
+//! The update notice: Nebula says when a newer release is out, with a link to the download page. Nothing is
 //! downloaded or installed here; the person updates as they installed.
 //!
 //! - **The check:** at most once a day, GitHub's `releases/latest` page of the releases repository is asked for its
@@ -77,18 +77,36 @@ fn save(data: &Path, checked: &Checked) {
     }
 }
 
-/// The latest release's version from GitHub: the `releases/latest` redirect's tag. `None` on any failure.
+/// Where a renamed repository's `releases/latest` now is: GitHub answers the old name with a redirect to the new name's
+/// `releases/latest` (not to the tag), which is asked once more. Only a github.com `releases/latest` page is followed.
+pub fn moved_latest(location: &str) -> Option<&str> {
+    (location.starts_with("https://github.com/") && location.trim_end_matches('/').ends_with("/releases/latest"))
+        .then_some(location)
+}
+
+/// The latest release's version from GitHub: the `releases/latest` redirect's tag (through one rename of the
+/// releases repository, see [`moved_latest`]). `None` on any failure.
 async fn fetch_latest(url: &str, current: &str) -> Option<Version> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .connect_timeout(TIMEOUT)
-        .user_agent(format!("Marv-OS/{current}"))
+        .user_agent(format!("Nebula/{current}"))
         .build()
         .ok()?;
-    let response = client.get(url).send().await.ok()?;
-    let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
-    tag_version(location)
+    let ask = |url: String| {
+        let client = client.clone();
+        async move {
+            let response = client.get(url).send().await.ok()?;
+            response.headers().get(reqwest::header::LOCATION)?.to_str().ok().map(str::to_string)
+        }
+    };
+    let location = ask(url.to_string()).await?;
+    if let Some(version) = tag_version(&location) {
+        return Some(version);
+    }
+    let moved = moved_latest(&location)?.to_string();
+    tag_version(&ask(moved).await?)
 }
 
 /// The latest release's version: the kept answer while it's under a day old, else asked again (and kept). A failed
@@ -104,6 +122,17 @@ pub async fn latest(data: &Path, url: &str, current: &str, now: u64) -> Option<V
 
 #[cfg(test)]
 mod tests {
+
+    /// A renamed releases repository answers with its new name's `releases/latest`, which is asked again; nothing
+    /// else is followed.
+    #[test]
+    fn a_renamed_repositorys_latest_page_is_followed_once() {
+        let moved = "https://github.com/Flologix/nebula-releases/releases/latest";
+        assert_eq!(moved_latest(moved), Some(moved));
+        assert_eq!(moved_latest("https://github.com/Flologix/nebula-releases/releases/tag/os-v1.1.0"), None);
+        assert_eq!(moved_latest("https://example.com/x/releases/latest"), None);
+        assert!(tag_version(moved).is_none(), "the moved page names no tag: it's asked again");
+    }
     use super::*;
 
     #[test]

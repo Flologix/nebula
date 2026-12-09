@@ -41,7 +41,7 @@ export function Board({ rules, compact }: { rules: number[]; compact?: boolean }
   }
 
   async function clear(entry?: [number, number][]) {
-    if (entry === undefined && !(await ask("Clear this board? Every entry on it goes.", { title: "Marv", kind: "warning" }))) return;
+    if (entry === undefined && !(await ask("Clear this board? Every entry on it goes.", { title: "Nebula", kind: "warning" }))) return;
     try {
       setBoard(await desktop.boardClear(rules, entry));
     } catch (e) {

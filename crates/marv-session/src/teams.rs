@@ -511,11 +511,11 @@ pub fn harness_role(
 }
 
 /// Under a harness member's brief (consistency findings H14, H20): which agent it is (never another's name), which
-/// of the Marv tools the brief names it has (all of Marv OS's own, through Marv: `mesh::harness_tools`), and what
+/// of the Marv tools the brief names it has (all of Nebula's own, through Marv: `mesh::harness_tools`), and what
 /// holds it to its role: Marv's sandbox for its write paths when it runs in one (H6), its own word for the rest.
 pub fn harness_team_note(agent: &str, tools: &str) -> String {
     format!(
-        "\n\nYou are {agent}, run by Marv OS as this team member. Of the Marv tools named above you have mesh_list, mesh_send, mesh_wait, board_read, board_post, board_clear, chat_read and wake_me ({tools}); use your own tools for the rest. Marv's sandbox holds you to your role's write paths when it runs you in one; keep to the rest of your role's bounds yourself. When a teammate gives you a task, end your turn with the result: Marv sends it back to them."
+        "\n\nYou are {agent}, run by Nebula as this team member. Of the Marv tools named above you have mesh_list, mesh_send, mesh_wait, board_read, board_post, board_clear, chat_read and wake_me ({tools}); use your own tools for the rest. Marv's sandbox holds you to your role's write paths when it runs you in one; keep to the rest of your role's bounds yourself. When a teammate gives you a task, end your turn with the result: Marv sends it back to them."
     )
 }
 

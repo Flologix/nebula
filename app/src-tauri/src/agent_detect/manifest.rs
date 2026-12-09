@@ -668,7 +668,7 @@ mod tests {
     fn every_bundled_manifest_parses_compiles_and_names_a_marv_agent() {
         for (id, _) in BUNDLED_MANIFESTS {
             assert!(rules_for(id).is_some(), "{id}");
-            assert!(marv_web::terminal_agents::find(id).is_some(), "{id} isn't an agent Marv OS runs");
+            assert!(marv_web::terminal_agents::find(id).is_some(), "{id} isn't an agent Nebula runs");
         }
         assert!(rules_for("marv").is_none() && rules_for("crush").is_none());
     }

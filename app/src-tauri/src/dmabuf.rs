@@ -76,7 +76,7 @@ fn run_child(mut command: Command, watch: bool) -> (i32, bool) {
 
 /// This process's SIGTERM and SIGINT, passed on to the app it runs (`pid`), which quits on them as on Quit (its agents
 /// end). Without this the signal ended only this launcher, and the app and its agents ran on, orphaned: anything that
-/// stops Marv OS by the pid it started (a session manager, a script) left it behind (seen 2026-11-17).
+/// stops Nebula by the pid it started (a session manager, a script) left it behind (seen 2026-11-17).
 #[cfg(unix)]
 fn forward_signals(pid: u32) {
     use nix::sys::signal::{Signal, kill};

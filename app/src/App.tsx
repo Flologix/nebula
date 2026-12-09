@@ -162,7 +162,7 @@ function Desktop() {
   // Kernel #41: this launch closed an earlier window that had stopped responding: said once.
   useEffect(() => {
     desktop.watchdogNotice().then(
-      (text) => text && void say(text, { title: "Marv" }),
+      (text) => text && void say(text, { title: "Nebula" }),
       () => {},
     );
   }, []);
@@ -192,7 +192,7 @@ function Desktop() {
         setPlace("folders");
       },
       (e) => {
-        void say(String(e), { title: "Marv", kind: "error" });
+        void say(String(e), { title: "Nebula", kind: "error" });
         desktop.info().then(setInfo);
       },
     );
@@ -363,7 +363,7 @@ function Desktop() {
     }
   }
   // Windows without git: said once at the top, with Install Git (git joins the PATH of programs started after it, so
-  // Marv OS is restarted to use it).
+  // Nebula is restarted to use it).
   const [gitMissing, setGitMissing] = useState(false);
   const [gitNote, setGitNote] = useState<string | null>(null);
   const [gitInstalling, setGitInstalling] = useState(false);
@@ -375,7 +375,7 @@ function Desktop() {
     try {
       const said = await desktop.installPackage("Git.Git");
       // winget's last lines are noise here; the Mac's own installer says what to do next (it isn't "installed" yet).
-      setGitNote(/restart marv os/i.test(said) ? said : "Git is installed. Restart Marv OS so it finds it.");
+      setGitNote(/restart marv os/i.test(said) ? said : "Git is installed. Restart Nebula so it finds it.");
     } catch (e) {
       setGitNote(String(e));
     } finally {
@@ -510,7 +510,7 @@ function Desktop() {
       setFolder(rel);
       setChatId(chatId);
     } else {
-      desktop.switchSpace(space.id).then((next) => toSpace(next, { folder: rel, chatId }), (e) => void say(String(e), { title: "Marv" }));
+      desktop.switchSpace(space.id).then((next) => toSpace(next, { folder: rel, chatId }), (e) => void say(String(e), { title: "Nebula" }));
     }
     return true;
   }
@@ -571,7 +571,7 @@ function Desktop() {
     if (harness && folder === HOME_FOLDER && navigator.userAgent.includes("Windows") && !stored("marv-home-unsandboxed-ok", false)) {
       const yes = await ask(
         `${agent.name} in Home can read everything in your user folder (your keys, .ssh, browser data): Windows has no Marv sandbox yet to hide them. Marv still asks before every change it makes.\n\nStart it in Home anyway? A project's folder keeps it to that folder.`,
-        { title: "Marv", kind: "warning", okLabel: "Start in Home", cancelLabel: "Cancel" },
+        { title: "Nebula", kind: "warning", okLabel: "Start in Home", cancelLabel: "Cancel" },
       );
       if (!yes) return;
       keep("marv-home-unsandboxed-ok", true);
@@ -599,7 +599,7 @@ function Desktop() {
       setFolder("");
       setChatId(null);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "error" });
+      void say(String(e), { title: "Nebula", kind: "error" });
     }
   }
 
@@ -610,7 +610,7 @@ function Desktop() {
       setFolder("");
       setChatId(null);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "info" });
+      void say(String(e), { title: "Nebula", kind: "info" });
     }
   }
 
@@ -622,7 +622,7 @@ function Desktop() {
       setFolder(folder ? `${was}/${folder}` : was);
       setChatId(null);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "info" });
+      void say(String(e), { title: "Nebula", kind: "info" });
     }
   }
 
@@ -675,7 +675,7 @@ function Desktop() {
       {update && (
         <div className="act-away" role="status">
           <span>
-            <b>Marv OS {update.version} is out.</b>
+            <b>Nebula {update.version} is out.</b>
           </span>
           <button className="btn" onClick={() => void desktop.openUrl(update.notesUrl)}>
             What's new
@@ -732,7 +732,7 @@ function Desktop() {
           chats={chats}
           todayUsd={usage ? usage.todayUsd : null}
           roots={(info?.spaces ?? []).map((s) => s.root)}
-          onNewChat={(folder) => void (toFolder(folder, null) || say(`${folder} isn't in one of your spaces.`, { title: "Marv" }))}
+          onNewChat={(folder) => void (toFolder(folder, null) || say(`${folder} isn't in one of your spaces.`, { title: "Nebula" }))}
         />
       )}
       {place === "apps" && (
@@ -747,7 +747,7 @@ function Desktop() {
           onToggleServer={(name, on) =>
             void desktop
               .setAppsOff(on ? appsOff.filter((n) => n !== name) : [...appsOff, name])
-              .then(setInfo, (e) => void say(String(e), { title: "Marv", kind: "error" }))
+              .then(setInfo, (e) => void say(String(e), { title: "Nebula", kind: "error" }))
           }
           onServerAction={chat.mcp}
           onServersChanged={() => setReload((r) => r + 1)}
@@ -795,7 +795,7 @@ function Desktop() {
             void desktop
               .stopChat(id)
               .then(() => desktop.liveChats().then(setLive))
-              .catch((e) => void say(String(e), { title: "Marv", kind: "error" }))
+              .catch((e) => void say(String(e), { title: "Nebula", kind: "error" }))
           }
           onDeleted={(id) => id === chatId && setChatId(null)}
           waiting={waiting}

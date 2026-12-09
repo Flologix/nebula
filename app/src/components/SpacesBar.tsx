@@ -88,7 +88,7 @@ export function SpaceMenu({ info, onInfo }: { info: AppInfo; onInfo: (info: AppI
   }
 
   async function remove(id: string, spaceName: string) {
-    if (!(await ask(`Remove the space "${spaceName}"? Its folder, files and chats stay.`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Remove the space "${spaceName}"? Its folder, files and chats stay.`, { title: "Nebula", kind: "warning" }))) return;
     try {
       onInfo(await desktop.removeSpace(id));
     } catch (e) {
@@ -109,7 +109,7 @@ export function SpaceMenu({ info, onInfo }: { info: AppInfo; onInfo: (info: AppI
   return (
     <div className="space-menu" ref={ref}>
       <button className="space-current" aria-expanded={open} title={`${active?.root ?? ""} · your spaces`} onClick={() => setOpen((o) => !o)}>
-        <span className="label">{active?.name ?? info.rootName ?? "Marv"}</span>
+        <span className="label">{active?.name ?? info.rootName ?? "Nebula"}</span>
         <span className="faint">▾</span>
       </button>
       {open && (
@@ -166,5 +166,5 @@ export function SpaceMenu({ info, onInfo }: { info: AppInfo; onInfo: (info: AppI
 const openDialog = () => open({ directory: true, title: "The new space's folder" });
 
 function alertError(e: unknown) {
-  void say(e, { title: "Marv", kind: "error" });
+  void say(e, { title: "Nebula", kind: "error" });
 }

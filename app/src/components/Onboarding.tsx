@@ -2,7 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { type ReactNode, useEffect, useState } from "react";
 import { type AppInfo, type AppStatus, type LocalModel, desktop } from "../lib/backend";
 import { Gallery } from "./Gallery";
-import { Martian } from "./Martian";
+import { NebulaMark } from "./NebulaMark";
 import { MarvPlanSignIn } from "./MarvPlan";
 import { AccountGate } from "./AccountGate";
 import { LINUX } from "../lib/platform";
@@ -57,9 +57,9 @@ export function Onboarding({
   return (
     <div className="onboarding">
       <div className={`card${step === "apps" ? " wide" : ""}`}>
-        <Martian size={56} className="toon" />
+        <NebulaMark size={56} />
         <div className="brand">
-          <img className="flai" src="/flai.png" alt="FloLogix AI" /> marv desktop
+          <img className="flai" src="/flai.png" alt="FloLogix AI" /> nebula
           {!again && (
             <span className="steps">
               {["account", "brain", "folder", "apps"].map((s) => (

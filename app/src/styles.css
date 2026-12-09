@@ -74,6 +74,50 @@
   color-scheme: dark;
 }
 
+/* Nebula: deep space, violet, blue and magenta, the ringed core's colors. Dark only; the chart series are the dark
+   theme's (checked on this --paper too). */
+:root[data-theme="nebula"] {
+  --paper: #0c0a1f;
+  --bg-2: #13102c;
+  --ui: #1d1838;
+  --ui-2: #2a2350;
+  --ui-3: #3a3166;
+  --tx-3: #6a6394;
+  --tx-2: #a49dcc;
+  --tx: #ebe7ff;
+  --red: #ff6b8b;
+  --orange: #ff9066;
+  --yellow: #f2c45a;
+  --green: #5fd3a2;
+  --cyan: #56d4e6;
+  --blue: #7f95ff;
+  --purple: #b98cff;
+  --red-bg: rgba(255, 107, 139, 0.12);
+  --green-bg: rgba(95, 211, 162, 0.12);
+  --blue-bg: rgba(127, 149, 255, 0.14);
+  --orange-bg: rgba(255, 144, 102, 0.12);
+  --on-accent: #0c0a1f;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  color-scheme: dark;
+}
+
+/* The nebula behind the page: its clouds, faint, where the page shows through (Home, Activity, Settings). */
+:root[data-theme="nebula"] body {
+  background:
+    radial-gradient(60vw 40vh at 15% 10%, rgba(168, 85, 247, 0.16), transparent 70%),
+    radial-gradient(50vw 40vh at 85% 90%, rgba(236, 72, 153, 0.12), transparent 70%),
+    radial-gradient(40vw 30vh at 75% 15%, rgba(59, 130, 246, 0.12), transparent 70%),
+    var(--paper);
+  background-attachment: fixed;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -2354,7 +2398,7 @@ img.flai {
   display: none;
 }
 
-/* ---------- Marv OS layout (kernel #53): places, Folders' sidebar, the dock ---------- */
+/* ---------- Nebula layout (kernel #53): places, Folders' sidebar, the dock ---------- */
 .grow {
   flex: 1;
   min-width: 0;
@@ -5249,4 +5293,34 @@ button.space {
 }
 .sign-in-updates input {
   margin: 0;
+}
+
+/* Nebula's mark and its ASCII logo (Settings › About). */
+.nebula-mark {
+  display: block;
+  border-radius: 22%;
+}
+
+.ascii-logo {
+  margin: 12px auto 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.15;
+  color: var(--purple);
+  text-align: left;
+  white-space: pre;
+  user-select: none;
+}
+
+/* The Git tab's terminal edge, in Nebula's terminal background (TermView's NEBULA_THEME). */
+:root[data-theme="nebula"] .git-term,
+:root[data-theme="nebula"] .git-term .xterm .xterm-viewport {
+  background-color: #0c0a1f;
+}
+
+/* Nebula: Activity, Settings and the folders list let the clouds behind the page show through. */
+:root[data-theme="nebula"] .activity,
+:root[data-theme="nebula"] .settings-page,
+:root[data-theme="nebula"] .side {
+  background: transparent;
 }

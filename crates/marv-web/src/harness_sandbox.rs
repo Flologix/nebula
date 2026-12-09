@@ -355,7 +355,7 @@ mod tests {
             "SSH_AUTH_SOCK",
             "HOME",
             "DBUS_SESSION_BUS_ADDRESS",
-            // A parent Claude Code session's markers and messaging token (Marv OS started from inside one).
+            // A parent Claude Code session's markers and messaging token (Nebula started from inside one).
             "CLAUDECODE",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_CODE_MESSAGING_TOKEN",

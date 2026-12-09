@@ -1,7 +1,7 @@
 //! What the coding agents spent, read from their own history on this computer: Claude Code's session files
 //! (`~/.claude/projects/*/*.jsonl`), Codex's (`~/.codex/sessions/**/rollout-*.jsonl`) and OpenCode's database
-//! (`~/.local/share/opencode/opencode.db`). It counts their work outside Marv OS too (a `claude` in another terminal),
-//! and an agent Marv OS can't meter as it runs (Codex and OpenCode tell no cost to their terminal).
+//! (`~/.local/share/opencode/opencode.db`). It counts their work outside Nebula too (a `claude` in another terminal),
+//! and an agent Nebula can't meter as it runs (Codex and OpenCode tell no cost to their terminal).
 //!
 //! - **Tokens** are the agents' own counts, each request once (Claude Code writes a reply's usage on every line of
 //!   it; a resumed or forked session copies lines into a new file).
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(usage.days.last().unwrap().1, l.usd_micros.unwrap());
     }
 
-    /// Codex counts the cached input inside its input; Marv OS shows the two apart. A model without a known price is
+    /// Codex counts the cached input inside its input; Nebula shows the two apart. A model without a known price is
     /// shown with its tokens and no cost.
     #[test]
     fn a_codex_rollouts_cached_input_is_taken_out_and_an_unknown_model_is_unpriced() {

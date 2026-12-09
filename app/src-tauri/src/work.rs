@@ -1,5 +1,5 @@
 //! Work by project, for the Activity tab: how much the person and their agents worked in each project folder, from
-//! the same histories [`agent_usage`](crate::agent_usage) reads (Claude Code, Codex, OpenCode; in Marv OS or not) and
+//! the same histories [`agent_usage`](crate::agent_usage) reads (Claude Code, Codex, OpenCode; in Nebula or not) and
 //! from each project's git history. It answers "which project has had no work lately", not "who worked hardest".
 //!
 //! - **Prompts** are what the person typed (Claude Code's human turns, Codex's user messages that aren't its own

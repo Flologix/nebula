@@ -1,4 +1,4 @@
-conpty.dll and OpenConsole.exe beside Marv OS are Microsoft's ConPTY, from the Microsoft.Windows.Console.ConPTY
+conpty.dll and OpenConsole.exe beside Nebula are Microsoft's ConPTY, from the Microsoft.Windows.Console.ConPTY
 package (https://github.com/microsoft/terminal), under the MIT License:
 
 Copyright (c) Microsoft Corporation. All rights reserved.

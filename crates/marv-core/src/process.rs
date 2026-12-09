@@ -1,13 +1,13 @@
 //! Starting a program from Marv: [`command`], in place of `Command::new`.
 //!
 //! On Windows a console program (git, an MCP server, a hook's shell) started by a GUI app gets a console window of its
-//! own: Marv OS has none to share, so every `git` a team's start ran flashed up a window titled
+//! own: Nebula has none to share, so every `git` a team's start ran flashed up a window titled
 //! `C:\Program Files\Git\cmd\git.exe`, one after another (seen 2026-11-13). [`command`] starts it without one
 //! (`CREATE_NO_WINDOW`); its output still comes back through its pipes. Elsewhere it's `Command::new`.
 //!
 //! An agent's terminal isn't started here: it runs in a pseudo-terminal (ConPTY), which never opens a window.
 //!
-//! **The host's environment, not the AppImage's.** Marv OS's AppImage starts it through linuxdeploy's AppRun, which
+//! **The host's environment, not the AppImage's.** Nebula's AppImage starts it through linuxdeploy's AppRun, which
 //! points Python, Perl, Qt, GTK, GLib and the dynamic linker into the image (`PYTHONHOME=$APPDIR/usr/`,
 //! `LD_LIBRARY_PATH=$APPDIR/usr/lib/:…`, …). The app needs them; what it starts doesn't, and broke on them: a
 //! person's `python3 hello.py` in an OpenCode chat died with "No module named 'encodings'" (2026-11-22). Every child
@@ -111,7 +111,7 @@ pub fn host_var(name: &str) -> Option<String> {
 
 /// Said when `git` itself can't be started. Windows has no git of its own, and without Git for Windows a checkpoint
 /// said only "program not found" (Rust's text for a program that isn't on the PATH), which didn't name what to
-/// install. Marv OS's checkpoints and Git tab and the CLI's checkpoints and worktrees all say this.
+/// install. Nebula's checkpoints and Git tab and the CLI's checkpoints and worktrees all say this.
 pub const GIT_MISSING: &str = if cfg!(windows) {
     "Git isn't installed: install Git for Windows (git-scm.com) for checkpoints, the Git tab and worktrees."
 } else {

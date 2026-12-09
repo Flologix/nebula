@@ -207,7 +207,7 @@ export function Sidebar({
   }
 
   async function remove(rel: string) {
-    if (!(await ask(`Move ${rel} to the trash?`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Move ${rel} to the trash?`, { title: "Nebula", kind: "warning" }))) return;
     await run(async () => {
       await desktop.trash(rel);
       if (folder === rel || folder.startsWith(`${rel}/`)) onFolder(parentOf(rel));
@@ -215,7 +215,7 @@ export function Sidebar({
   }
 
   async function removeChat(chat: ChatRecord) {
-    if (!(await ask(`Delete the chat "${chat.title}"? The folder's files stay.`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Delete the chat "${chat.title}"? The folder's files stay.`, { title: "Nebula", kind: "warning" }))) return;
     setError(null);
     let kept: string | null = null;
     try {
@@ -225,7 +225,7 @@ export function Sidebar({
       return;
     }
     // Its worktree had work only it has: kept, and said so.
-    if (kept) void say(kept, { title: "Marv" });
+    if (kept) void say(kept, { title: "Nebula" });
     forget(chat.id);
     // Its kept terminals (the agent's and the Git tab's) end with it.
     forgetTerm(`chat:${chat.id}`);

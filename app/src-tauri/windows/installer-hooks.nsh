@@ -1,4 +1,4 @@
-; Marv OS installer hooks (tauri.windows.conf.json > bundle.windows.nsis.installerHooks).
+; Nebula installer hooks (tauri.windows.conf.json > bundle.windows.nsis.installerHooks).
 ;
 ; Before files are copied (an update) or removed (an uninstall), every process still running a program from the
 ; install folder is stopped: marv.exe (a chat's Marv, a team member, a Claude Code's mesh shim), lazygit.exe, the

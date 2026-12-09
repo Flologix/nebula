@@ -1,7 +1,7 @@
-//! Marv OS's chats are the coding agents' own terminals: Claude Code, Codex, OpenCode, Gemini CLI, Pi, Marv, Cursor
+//! Nebula's chats are the coding agents' own terminals: Claude Code, Codex, OpenCode, Gemini CLI, Pi, Marv, Cursor
 //! Agent, Crush… whichever the person has. A chat runs its agent's own interface in a terminal (the desktop's
 //! `terminals`), with its slash commands, model and provider pickers and permission prompts, exactly as in a terminal;
-//! Marv OS keeps the folders, the dock (lazygit), Activity and the teams around it.
+//! Nebula keeps the folders, the dock (lazygit), Activity and the teams around it.
 //!
 //! - **Its conversation:** each agent continues its own way ([`Resume`]): Claude Code and Gemini CLI by a session id
 //!   Marv gives (so each chat has its own), the others by "continue the latest in this folder" (two chats with the same
@@ -26,7 +26,7 @@ pub enum Resume {
     Fresh,
 }
 
-/// One coding agent Marv OS can run in a chat's terminal.
+/// One coding agent Nebula can run in a chat's terminal.
 #[derive(Debug)]
 pub struct Agent {
     /// Its name in a chat record (`Chat::harness`); `marv` is Marv (a record without one too).
@@ -41,7 +41,7 @@ pub struct Agent {
     /// Where to get it.
     pub install: &'static str,
     /// Its own package in winget (Windows' package manager), for Install in the new chat's picker there: none for an
-    /// agent with no official one (Gemini CLI is npm only) and for Marv, which comes with Marv OS.
+    /// agent with no official one (Gemini CLI is npm only) and for Marv, which comes with Nebula.
     pub winget: Option<&'static str>,
     /// Words before its own arguments: the rest of a person's own agent's command (`node ~/tools/agent.js`).
     pub lead: &'static [&'static str],
@@ -52,7 +52,7 @@ pub struct Agent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// One Marv OS knows ([`AGENTS`]).
+    /// One Nebula knows ([`AGENTS`]).
     Known,
     /// One the person added in Settings ([`OwnAgent`]): just its own terminal, none of the known agents' extras.
     Own,
@@ -63,7 +63,7 @@ pub enum Kind {
 /// Marv's own id.
 pub const MARV: &str = "marv";
 
-/// Every agent Marv OS knows, in the order the new-chat picker lists them.
+/// Every agent Nebula knows, in the order the new-chat picker lists them.
 pub const AGENTS: &[Agent] = &[
     Agent {
         id: MARV,
@@ -309,7 +309,7 @@ pub const AGENTS: &[Agent] = &[
     },
 ];
 
-/// The agent a chat record names (none, or one Marv OS doesn't know: Marv).
+/// The agent a chat record names (none, or one Nebula doesn't know: Marv).
 pub fn for_chat(harness: Option<&str>) -> &'static Agent {
     harness.and_then(find).unwrap_or(&AGENTS[0])
 }
@@ -355,7 +355,7 @@ fn shell() -> &'static Agent {
 /// The person's own agents (Settings > Agents), as set last ([`set_own`]).
 static OWN: std::sync::RwLock<Vec<&'static Agent>> = std::sync::RwLock::new(Vec::new());
 
-/// An agent the person added: what it's called and the command that starts it, as typed. Kept in Marv OS's config
+/// An agent the person added: what it's called and the command that starts it, as typed. Kept in Nebula's config
 /// (`agents.json`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnAgent {
@@ -481,7 +481,7 @@ pub fn locate(program: &str) -> Option<PathBuf> {
 /// Windows: `program` in the folder winget installed package `id` into (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\
 /// <id>_<source>`): `<program>.exe`, or `<program>-x86_64-pc-windows-msvc.exe` as the OpenAI CLI ships it. Winget
 /// links such a program as `<program>.exe` in its Links folder only where it may make symlinks (Developer Mode); else
-/// it puts the package's folder on the PATH, where the CLI's long name isn't its command, and a Marv OS started before
+/// it puts the package's folder on the PATH, where the CLI's long name isn't its command, and a Nebula started before
 /// the install doesn't see that PATH anyway: Install said "installed" and the picker still offered Install (seen
 /// 2026-11-14). None elsewhere, or when it isn't there.
 fn winget_program(id: &str, program: &str) -> Option<PathBuf> {
@@ -546,7 +546,7 @@ impl Agent {
     }
 }
 
-/// How much a chat's agent may do without asking: the same four modes for every agent, as Marv OS's harness layer is
+/// How much a chat's agent may do without asking: the same four modes for every agent, as Nebula's harness layer is
 /// the same around each (`HARNESS-CONSISTENCY.md`), set on each agent its own way ([`permission_settings`]).
 ///
 /// - **Own** (the default, and records from before): the agent's own settings, as in the person's terminal.
@@ -607,7 +607,7 @@ pub struct PermissionSettings {
     pub opencode: Option<serde_json::Value>,
 }
 
-/// `mode` as `agent` takes it; `None`: its own settings (the mode is Own, or Marv OS doesn't know how to set this
+/// `mode` as `agent` takes it; `None`: its own settings (the mode is Own, or Nebula doesn't know how to set this
 /// agent's yet: Pi, Cursor Agent, Crush, Antigravity).
 pub fn permission_settings(agent: &Agent, mode: Permissions) -> Option<PermissionSettings> {
     use Permissions::*;
@@ -668,7 +668,7 @@ fn opencode_permission(env: &mut Vec<(String, String)>, permission: &serde_json:
 }
 
 /// A question an agent's screen shows that only the person can answer, from its latest output's text (Claude Code's
-/// folder trust and first-run screens, a login): what to tell them. Marv OS types nothing into a terminal then (a
+/// folder trust and first-run screens, a login): what to tell them. Nebula types nothing into a terminal then (a
 /// teammate's mail or a timer would answer it: Enter on Claude Code's trust question is "No, exit").
 pub fn waiting_question(screen: &str) -> Option<&'static str> {
     let squashed: String = screen.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
@@ -896,7 +896,7 @@ pub fn marv_session_record(events: &Path) -> PathBuf {
     events.with_extension("marv-session")
 }
 
-/// Marv's program for a chat: the `marv` this Marv OS ships (beside the desktop, the same version, which takes the
+/// Marv's program for a chat: the `marv` this Nebula ships (beside the desktop, the same version, which takes the
 /// chat's mesh name), else the person's own.
 fn marv_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
@@ -908,11 +908,11 @@ fn marv_program() -> Option<PathBuf> {
     bundled.or(beside).or_else(|| locate("marv"))
 }
 
-/// What every agent in a Marv OS chat is told at start (Claude Code's appended system prompt, Codex's developer
+/// What every agent in a Nebula chat is told at start (Claude Code's appended system prompt, Codex's developer
 /// instructions, OpenCode's instructions file): where it runs and what the person sees around it, so it can answer
 /// their questions about the app (asked about "the Activity tab", a Claude chat guessed). Fixed text: the same at
 /// every start (the prompt cache), and nothing it says grants anything.
-pub const MARV_OS_BRIEF: &str = "You are running inside Marv OS, a desktop for coding agents. The person sees you as one chat: this terminal is the chat, and you are its agent. Around it:
+pub const MARV_OS_BRIEF: &str = "You are running inside Nebula, a desktop for coding agents. The person sees you as one chat: this terminal is the chat, and you are its agent. Around it:
 - Folders (left): each folder is a project; its chats are listed under it, each run by an agent (Marv, Claude Code, Codex, OpenCode and others), each in its own terminal like this one.
 - The right pane: the folder's files, and Git (lazygit for the folder; it offers to start a repository where there isn't one).
 - Home: a greeting, what needs the person, and Home chats that work in their home folder (always sandboxed).
@@ -920,7 +920,7 @@ pub const MARV_OS_BRIEF: &str = "You are running inside Marv OS, a desktop for c
 - Activity: every chat's agent with its state, its process's CPU and memory, and what it cost today; the person can open, pause or stop a chat there.
 - Notifications: the person is told when a chat they aren't looking at needs them or finishes.
 - Settings: plan and account, model connections, spending limits, appearance.
-If the person asks about Marv OS, answer from this; say so when you don't know.";
+If the person asks about Nebula, answer from this; say so when you don't know.";
 
 /// OpenCode's inline config (`OPENCODE_CONFIG_CONTENT`, its mesh server's when it has one) with `file` among its
 /// instructions.
@@ -986,7 +986,7 @@ pub fn command(
     let term = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")].map(|(k, v)| (k.to_string(), v.to_string())).to_vec();
     if agent.id == MARV {
         // A team member starts as its role (`marv --role`: its tools, the files it may write, whose tasks it takes,
-        // held by Marv itself). Not `--team`: a Marv OS team isn't a team file the CLI could find.
+        // held by Marv itself). Not `--team`: a Nebula team isn't a team file the CLI could find.
         if let Some(role) = spec.role.as_deref().filter(|r| !r.is_empty()) {
             args.extend(["--role".to_string(), role.to_string()]);
         }
@@ -1081,7 +1081,7 @@ pub fn command(
         let shown = if sandboxed { crate::harness_sandbox::guest(GUEST_AGENT_FILES, &files) } else { files.clone() };
         app_settings(via, &crate::claude_code::person_servers(spec), &files, &shown, &mut args, &mut env);
     }
-    // What Marv OS is, for its questions about it (Claude Code's comes with its own command).
+    // What Nebula is, for its questions about it (Claude Code's comes with its own command).
     match agent.id {
         "codex" => args.extend(["-c".into(), format!("developer_instructions={}", serde_json::Value::from(MARV_OS_BRIEF))]),
         "opencode" => {
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(winget_program("Nobody.Nothing", "nothing"), None);
     }
 
-    /// OpenCode is told what Marv OS is by an instructions file, in the same inline config as its mesh server (or a
+    /// OpenCode is told what Nebula is by an instructions file, in the same inline config as its mesh server (or a
     /// config of its own when it has none).
     #[test]
     fn opencode_gets_the_marv_os_brief_beside_its_mesh_server() {
@@ -1279,7 +1279,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&files);
     }
 
-    /// The same four modes on each agent, its own way; an agent Marv OS can't set keeps its own settings.
+    /// The same four modes on each agent, its own way; an agent Nebula can't set keeps its own settings.
     #[test]
     fn each_agent_takes_the_permission_modes_its_own_way() {
         let on = |id: &str, mode| permission_settings(find(id).unwrap(), mode);

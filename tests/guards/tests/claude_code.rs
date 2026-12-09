@@ -64,7 +64,7 @@ fn fake_claude(dir: &TempDir) -> std::path::PathBuf {
     let script = format!(
         r#"#!/usr/bin/env bash
 {{ echo "ARGS $*"; env; }} > '{seen}/env'
-# Marv OS's own control requests (`initialize`, for the models) come before the message: Claude Code answers them on
+# Nebula's own control requests (`initialize`, for the models) come before the message: Claude Code answers them on
 # the side.
 while read -r line; do case "$line" in *'"control_request"'*) ;; *) break ;; esac; done
 echo '{{"type":"system","subtype":"init","session_id":"s"}}'
@@ -189,7 +189,7 @@ async fn a_claude_code_chats_mesh_send_asks_for_its_wire_and_its_mail_is_never_c
             .unwrap();
         let names: Vec<&str> =
             listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        // H20: Marv OS's own tools a Marv member has (`wake_me` only where the host has timers).
+        // H20: Nebula's own tools a Marv member has (`wake_me` only where the host has timers).
         assert_eq!(
             names,
             ["mesh_list", "mesh_call", "mesh_send", "mesh_wait", "board_read", "board_post", "board_clear", "chat_read"]
@@ -630,7 +630,7 @@ fn live_terminal_commands_for_every_agent() {
     std::fs::write(std::env::var("MARV_TERM_OUT").expect("MARV_TERM_OUT"), out).unwrap();
 }
 
-/// Live, by hand (`--ignored`): how long Marv OS takes to build each installed agent's terminal command (its own work
+/// Live, by hand (`--ignored`): how long Nebula takes to build each installed agent's terminal command (its own work
 /// before the agent starts: finding the program, mise's lookups, the sandbox plan), direct and sandboxed, written with
 /// the commands to `MARV_TERM_OUT` for a terminal to time the agents' own start.
 #[test]

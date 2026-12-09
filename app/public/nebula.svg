@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Nebula</title>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="75%">
+      <stop offset="0" stop-color="#1d1442"/>
+      <stop offset="0.6" stop-color="#0d0a24"/>
+      <stop offset="1" stop-color="#07061a"/>
+    </radialGradient>
+    <radialGradient id="cloudA" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#a855f7" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#a855f7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cloudB" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ec4899" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ec4899" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cloudC" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#3b82f6" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#3b82f6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.35" stop-color="#e0f2ff"/>
+      <stop offset="0.7" stop-color="#7dd3fc" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="0.5" stop-color="#c4b5fd"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="28"/></filter>
+    <clipPath id="tile"><rect width="1024" height="1024" rx="224"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <g filter="url(#soft)">
+      <ellipse cx="400" cy="430" rx="330" ry="230" fill="url(#cloudA)" transform="rotate(-24 400 430)"/>
+      <ellipse cx="650" cy="610" rx="300" ry="200" fill="url(#cloudB)" transform="rotate(-24 650 610)"/>
+      <ellipse cx="610" cy="360" rx="250" ry="170" fill="url(#cloudC)" transform="rotate(-24 610 360)"/>
+    </g>
+    <g fill="#ffffff">
+      <circle cx="190" cy="210" r="7"/><circle cx="820" cy="180" r="5"/><circle cx="860" cy="760" r="8"/>
+      <circle cx="230" cy="800" r="5"/><circle cx="740" cy="300" r="4" opacity="0.8"/><circle cx="300" cy="620" r="4" opacity="0.7"/>
+      <circle cx="560" cy="830" r="4" opacity="0.7"/><circle cx="130" cy="500" r="4" opacity="0.6"/>
+    </g>
+    <!-- The ring: its back half behind the core, its front half over it. -->
+    <path d="M 168 552 A 360 118 -20 0 1 856 472" fill="none" stroke="url(#ring)" stroke-width="30" stroke-linecap="butt" opacity="0.55"/>
+    <circle cx="512" cy="512" r="250" fill="url(#core)"/>
+    <circle cx="512" cy="512" r="92" fill="#ffffff"/>
+    <path d="M 856 472 A 360 118 -20 0 1 168 552" fill="none" stroke="url(#ring)" stroke-width="34" stroke-linecap="butt"/>
+  </g>
+</svg>

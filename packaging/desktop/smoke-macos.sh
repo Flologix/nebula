@@ -1,9 +1,9 @@
 #!/bin/sh
-# Launches a built Marv.app's binary and waits for it to say it's up (#208): the window opened, the bundled page ran
+# Launches a built Nebula.app's binary and waits for it to say it's up (#208): the window opened, the bundled page ran
 # and asked the backend for the launch folder (`MARV_DESKTOP_SMOKE_TEST=1`, see take_launch in app/src-tauri/src/lib.rs).
 # Fails if it doesn't say so within the time limit, or exits without it.
 #
-#   packaging/desktop/smoke-macos.sh path/to/Marv.app
+#   packaging/desktop/smoke-macos.sh path/to/Nebula.app
 set -eu
 app=$1
 limit=${MARV_DESKTOP_SMOKE_SECONDS:-120}
@@ -39,8 +39,8 @@ smoke_run() {
   wait "$pid" 2>/dev/null || true
   echo "== $label: $bin output"
   cat "$log"
-  grep -q '^marv-desktop: ready' "$log" || { echo "Marv desktop ($label) didn't reach ready within ${limit}s"; exit 1; }
-  echo "Marv desktop ($label) reached ready in ${waited}s"
+  grep -q '^marv-desktop: ready' "$log" || { echo "Nebula ($label) didn't reach ready within ${limit}s"; exit 1; }
+  echo "Nebula ($label) reached ready in ${waited}s"
 }
 
 # A HOME of its own, so the app's settings and chats land in the temp folder; the launch folder is outside it (the

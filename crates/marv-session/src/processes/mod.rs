@@ -200,7 +200,7 @@ static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Every manager in this program with its project folder (canonical), so a chat's sandboxed commands also reach the
 /// ports of processes another chat in the same folder started ([`ProcessManager::forwards`]): a team's lead checking
-/// the devserver's server asked for `network: true` (a Marv OS simulation, 2026-11-08), then had a tainted chat. Only
+/// the devserver's server asked for `network: true` (a Nebula simulation, 2026-11-08), then had a tainted chat. Only
 /// the same folder: those chats share the project's files already, and a process has no network of its own, so its
 /// answers can't carry anything in from outside. Dropped managers fall out at the next registration.
 static FOLDERS: Mutex<Vec<(PathBuf, std::sync::Weak<Shared>)>> = Mutex::new(Vec::new());

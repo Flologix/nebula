@@ -1,13 +1,16 @@
-// The desktop's theme (kernel #53, Settings): Flexoki light or dark, or the system's. A per-window convenience, kept in
-// this window's storage; styles.css has both palettes (`:root` and `:root[data-theme="dark"]`).
-export type ThemePref = "system" | "light" | "dark";
+// The desktop's theme (kernel #53, Settings): Flexoki light or dark, the system's, or Nebula (deep space, always dark).
+// A per-window convenience, kept in this window's storage; styles.css has the palettes (`:root`,
+// `:root[data-theme="dark"]` and `:root[data-theme="nebula"]`).
+export type ThemePref = "system" | "light" | "dark" | "nebula";
+
+export const THEMES: ThemePref[] = ["system", "light", "dark", "nebula"];
 
 const KEY = "marv-theme";
 
 export function storedTheme(): ThemePref {
   try {
     const value = localStorage.getItem(KEY);
-    return value === "light" || value === "dark" ? value : "system";
+    return value === "light" || value === "dark" || value === "nebula" ? value : "system";
   } catch {
     return "system";
   }
@@ -25,6 +28,10 @@ export function applyTheme(pref: ThemePref) {
   const set = (dark: boolean) => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   };
+  if (pref === "nebula") {
+    document.documentElement.dataset.theme = "nebula";
+    return;
+  }
   if (pref !== "system") return set(pref === "dark");
   const query = window.matchMedia?.("(prefers-color-scheme: dark)");
   set(query?.matches ?? false);

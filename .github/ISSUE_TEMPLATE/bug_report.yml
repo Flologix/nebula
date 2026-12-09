@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Marv OS doesn't work as it should
+description: Something in Nebula doesn't work as it should
 labels: ["bug"]
 body:
   - type: markdown
@@ -23,7 +23,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Marv OS version
+      label: Nebula version
       description: Settings > About in the app.
     validations:
       required: true

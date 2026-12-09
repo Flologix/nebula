@@ -1,4 +1,4 @@
-# Marv OS on Windows (x86_64): builds marv.exe and the desktop's NSIS installer (Marv_<version>_x64-setup.exe) on a
+# Nebula on Windows (x86_64): builds marv.exe and the desktop's NSIS installer (Marv_<version>_x64-setup.exe) on a
 # GitHub-hosted windows-latest runner, launches the built marv-desktop.exe and waits for it to reach `ready`
 # (packaging/desktop/smoke-windows.ps1), and uploads the installer. Unsigned: SmartScreen asks once ("More info",
 # "Run anyway") until a code-signing certificate is set up.

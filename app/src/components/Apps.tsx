@@ -82,7 +82,7 @@ export function Apps({
     });
   const signOut = (name: string) => run(name, () => desktop.appSignOut(name), `${title(name)} is signed out.`);
   async function remove(name: string) {
-    if (!(await ask(`Remove ${title(name)}? Chats in every folder stop reaching it. Its sign-in is forgotten too.`, { title: "Marv", kind: "warning" })))
+    if (!(await ask(`Remove ${title(name)}? Chats in every folder stop reaching it. Its sign-in is forgotten too.`, { title: "Nebula", kind: "warning" })))
       return;
     await run(name, async () => {
       const app = mine?.find((m) => m.name === name);

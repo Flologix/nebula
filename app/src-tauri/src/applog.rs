@@ -1,4 +1,4 @@
-//! Marv OS's own log: what went wrong or went unexpectedly (a panic, a failed command, an agent's terminal that
+//! Nebula's own log: what went wrong or went unexpectedly (a panic, a failed command, an agent's terminal that
 //! wouldn't start, an error on the page), for the person to send with a problem report (Settings › About › Logs).
 //!
 //! - One file, `marv-os.log` in the platform's log folder (Linux `~/.local/share/ai.flologix.marv/logs`, Windows
@@ -107,7 +107,7 @@ pub fn init(dir: &Path, secrets: marv_core::Secrets, version: &str) {
     info(
         "start",
         &format!(
-            "Marv OS {version} on {} {} (pid {}){}",
+            "Nebula {version} on {} {} (pid {}){}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             std::process::id(),

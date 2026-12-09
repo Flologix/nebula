@@ -1,4 +1,4 @@
-//! A Claude Code chat's terminal view, seen by Marv OS: its turns, "needs you" and cost, from the hooks and status line
+//! A Claude Code chat's terminal view, seen by Nebula: its turns, "needs you" and cost, from the hooks and status line
 //! Marv adds to its `claude` (`marv_web::claude_code::terminal_settings`), which append JSON lines to an events file.
 //! Each turn is metered as the chat view's are (`marv_web::harness_budget`: today's meters, Activity's cost per hour,
 //! Settings → Spending), and the chat's state follows (working, needs you, idle).

@@ -89,7 +89,7 @@ export function TeamView({
     // The person's own message in the coordinator's chat (not a mesh message): typed into its agent's terminal on the
     // desktop, where every chat is its agent's terminal.
     if (isDesktop) {
-      void desktop.chatTerminalType(lead, line).catch((e) => void say(String(e), { title: "Marv", kind: "error" }));
+      void desktop.chatTerminalType(lead, line).catch((e) => void say(String(e), { title: "Nebula", kind: "error" }));
       return;
     }
     if (viaOpen) open.send(line);
@@ -105,12 +105,12 @@ export function TeamView({
       const said = await action();
       if (said) setNotice(said);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "error" });
+      void say(String(e), { title: "Nebula", kind: "error" });
     }
   }
 
   async function end() {
-    if (!(await ask(`End team ${team.name}? Its rules are revoked, and so are its chats' "keep working while I'm away" grants: the chats stay as normal chats (with their roles and write paths) and ask before messaging each other.`, { title: "Marv", kind: "warning" })))
+    if (!(await ask(`End team ${team.name}? Its rules are revoked, and so are its chats' "keep working while I'm away" grants: the chats stay as normal chats (with their roles and write paths) and ask before messaging each other.`, { title: "Nebula", kind: "warning" })))
       return;
     await guard(async () => {
       await desktop.endTeam(folder, team.name);
@@ -120,7 +120,7 @@ export function TeamView({
 
   async function stop() {
     if (rule === undefined) return;
-    if (!(await ask(`Stop every chat team ${team.name}'s rule covers (every chat under this folder, not only the team's)? Their turns stop, their agents end with everything they started, and they stay paused until you resume.`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Stop every chat team ${team.name}'s rule covers (every chat under this folder, not only the team's)? Their turns stop, their agents end with everything they started, and they stay paused until you resume.`, { title: "Nebula", kind: "warning" }))) return;
     await guard(async () => `${await desktop.stopTeam(rule)} stopped.`);
   }
 
@@ -193,7 +193,7 @@ export function TeamView({
                 {p.url && (
                   <>
                     {" · "}
-                    <button className="link mono" title="Open in your browser" onClick={() => void desktop.openUrl(p.url!).catch((e) => void say(String(e), { title: "Marv" }))}>
+                    <button className="link mono" title="Open in your browser" onClick={() => void desktop.openUrl(p.url!).catch((e) => void say(String(e), { title: "Nebula" }))}>
                       {p.url}
                     </button>
                   </>

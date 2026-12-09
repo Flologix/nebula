@@ -256,7 +256,7 @@ fn show(
     let (app, id) = (app.clone(), id.to_string());
     tauri::async_runtime::spawn(async move {
         let mut note = notify_rust::Notification::new();
-        note.appname("Marv").summary(&summary).body(&body).action("default", "Open").icon("marv-desktop");
+        note.appname("Nebula").summary(&summary).body(&body).action("default", "Open").icon("marv-desktop");
         if let Ok(handle) = note.show_async().await {
             let clicked = handle.wait_for_action_async(|response| {
                 if matches!(response, notify_rust::NotificationResponse::Default)
@@ -299,7 +299,7 @@ fn show(
         let _ = notify_rust::set_application(&identifier);
     });
     tauri::async_runtime::spawn_blocking(move || {
-        let _ = notify_rust::Notification::new().appname("Marv").summary(&summary).body(&body).show();
+        let _ = notify_rust::Notification::new().appname("Nebula").summary(&summary).body(&body).show();
         done();
     });
 }

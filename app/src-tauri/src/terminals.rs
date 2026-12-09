@@ -56,7 +56,7 @@ struct Term {
     /// What lives as long as it runs (a chat's mesh server).
     _keep: Option<Box<dyn std::any::Any + Send>>,
     /// Windows: the Job Object its program was put in ([`contain`]). Dropping it closes the job's only handle, and
-    /// KILL_ON_JOB_CLOSE ends every process in it; Windows closes it too when Marv OS crashes, so no agent outlives it.
+    /// KILL_ON_JOB_CLOSE ends every process in it; Windows closes it too when Nebula crashes, so no agent outlives it.
     #[cfg(windows)]
     job: Option<win32job::Job>,
     /// A chat's agent: its screen and output, for its state ([`crate::agent_detect`]), told each new size.
@@ -420,7 +420,7 @@ impl Terminals {
 
     /// The app quits: every terminal ends now, with its whole session ([`Term`]'s drop), and this waits (up to 2 s in
     /// all) for the agents to be gone. Managed state isn't dropped at process exit, so without this a dev server an
-    /// agent started kept running after Marv OS closed.
+    /// agent started kept running after Nebula closed.
     pub fn close_all(&self) {
         let terms: Vec<(String, Term)> = self.terms.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
         {

@@ -16,10 +16,11 @@ import { reportsText, tokens } from "../lib/format";
 import { HARNESS_INSTALL, PERMISSION_MODES, permissionModes } from "../lib/harness";
 import { type PlanStatus, aboutPlan } from "../lib/plan";
 import { LINUX } from "../lib/platform";
-import { type ThemePref, applyTheme, storedTheme } from "../lib/theme";
+import { THEMES, type ThemePref, applyTheme, storedTheme } from "../lib/theme";
 import { MarvPlanCard, usePlanStatus } from "./MarvPlan";
 import { ModelPicker } from "./ModelPicker";
-import { Martian } from "./Martian";
+import { NebulaMark } from "./NebulaMark";
+import { MAKER, NEBULA_ASCII } from "../lib/brand";
 
 const money = (usd: number) => `$${usd.toFixed(2)}`;
 
@@ -356,10 +357,10 @@ export function SettingsPage({
         <div className="settings-list">
           <div className="settings-item">
             <span className="grow">
-              <b>Theme</b> <span className="muted">Flexoki light or dark</span>
+              <b>Theme</b> <span className="muted">Flexoki light or dark, or Nebula's deep space</span>
             </span>
             <span className="segmented" role="radiogroup" aria-label="Theme">
-              {(["system", "light", "dark"] as const).map((t) => (
+              {THEMES.map((t) => (
                 <button key={t} role="radio" aria-checked={theme === t} className={theme === t ? "on" : ""} onClick={() => (setTheme(t), applyTheme(t))}>
                   {t}
                 </button>
@@ -372,9 +373,13 @@ export function SettingsPage({
     about: (
       <>
         <div className="about-card">
-          <Martian size={56} className="toon" />
-          <div className="about-name">Marv OS</div>
+          <NebulaMark size={64} />
+          <div className="about-name">Nebula</div>
+          <div className="muted small">a {MAKER} product</div>
           <div className="muted mono small">Version {version ?? "…"}</div>
+          <pre className="ascii-logo" aria-hidden="true">
+            {NEBULA_ASCII}
+          </pre>
           <dl className="about-facts">
             <dt>Plan</dt>
             <dd>{aboutPlan(status)}</dd>
@@ -396,7 +401,7 @@ export function SettingsPage({
             />
             <div>
               <div id="update-check">Tell me when a new version is out</div>
-              <div className="muted small">Once a day Marv OS asks GitHub for the latest release. Nothing else is sent.</div>
+              <div className="muted small">Once a day Nebula asks GitHub for the latest release. Nothing else is sent.</div>
             </div>
           </div>
           <div className="about-actions">
@@ -405,7 +410,7 @@ export function SettingsPage({
             </button>
             <button
               className="btn"
-              title="Your own coding agent reads Marv OS's log and what's known about this computer (never your conversations or keys), tells you what it thinks went wrong, and helps you write the report"
+              title="Your own coding agent reads Nebula's log and what's known about this computer (never your conversations or keys), tells you what it thinks went wrong, and helps you write the report"
               onClick={() =>
                 guard("about", async () => {
                   // One triage chat per click: a second click while the first starts would open another.

@@ -15,7 +15,7 @@ if (typeof window !== "undefined") {
  * The person is told `what` in a native dialog, unless the page is unloading or the error is the link to the app
  * breaking (`errors.ts`): then it's logged. A dialog that can't open (no native dialogs here) is logged too.
  */
-export function say(what: unknown, options: { title?: string; kind?: "info" | "warning" | "error" } = { title: "Marv" }): Promise<void> {
+export function say(what: unknown, options: { title?: string; kind?: "info" | "warning" | "error" } = { title: "Nebula" }): Promise<void> {
   const text = String(what);
   if (!shouldSay(what, unloading)) {
     console.warn(`marv: ${text}`);

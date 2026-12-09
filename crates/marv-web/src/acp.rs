@@ -39,7 +39,7 @@ pub const PROTOCOL_VERSION: u64 = 1;
 /// Lines of the agent's stderr kept, for a failure's message.
 const STDERR_LINES: usize = 20;
 
-/// An agent Marv OS knows how to start over ACP.
+/// An agent Nebula knows how to start over ACP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Preset {
     OpenCode,
@@ -151,7 +151,7 @@ impl Preset {
     }
 }
 
-/// OpenCode's permissions in a Marv OS chat: its tools that change files, run commands or fetch ask first.
+/// OpenCode's permissions in a Nebula chat: its tools that change files, run commands or fetch ask first.
 pub const OPENCODE_ASKS: &str = r#"{"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#;
 /// OpenCode's permissions in a chat set to yolo, inside the outer sandbox: what Marv's yolo runs unasked, it runs.
 pub const OPENCODE_YOLO: &str = r#"{"permission":{"edit":"allow","bash":"allow","webfetch":"ask"}}"#;
@@ -670,7 +670,7 @@ pub async fn run_chat_with(
     );
     let mut yolo = crate::claude_code::harness_yolo(spec.yolo, &spec, &launch, preset.title(), &out);
     if yolo && !preset.takes_yolo() {
-        let text = format!("{} asks by its own settings: Marv OS can't turn on its yolo yet.", preset.title());
+        let text = format!("{} asks by its own settings: Nebula can't turn on its yolo yet.", preset.title());
         let _ = out.send(json!({"type": "notice", "text": text}));
         yolo = false;
     }
@@ -679,7 +679,7 @@ pub async fn run_chat_with(
     let mut start_lines: Vec<String> = Vec::new();
     if mesh.is_some() {
         start_lines.push(format!(
-            "You are a chat in Marv OS. {}",
+            "You are a chat in Nebula. {}",
             crate::claude_code::MESH_PROMPT.replace("mcp__marv-mesh tools", "marv-mesh tools")
         ));
     }
@@ -751,7 +751,7 @@ pub async fn run_chat_with(
                         }
                         let mut first = text;
                         if std::mem::take(&mut new_session) && !start_lines.is_empty() {
-                            first = format!("[Marv OS: how this chat works]\n{}\n\n---\n\n{first}", start_lines.join("\n\n"));
+                            first = format!("[Nebula: how this chat works]\n{}\n\n---\n\n{first}", start_lines.join("\n\n"));
                         }
                         let _ = out.send(json!({"type": "turn_start"}));
                         let (budget, gated, stop) = (budget.clone(), gated_tx.clone(), tokio_util::sync::CancellationToken::new());
@@ -786,7 +786,7 @@ pub async fn run_chat_with(
                     ClientMessage::Configure { yolo: Some(on), .. } => {
                         // H4: an agent's permissions are set when it starts, and not every agent reloads its session,
                         // so a change waits for its next start (after it sleeps, or the app restarts).
-                        let text = format!("{} gets the new yolo setting when it next starts (after it sleeps or Marv OS restarts).", preset.title());
+                        let text = format!("{} gets the new yolo setting when it next starts (after it sleeps or Nebula restarts).", preset.title());
                         let _ = out.send(json!({"type": "notice", "text": text}));
                         let _ = out.send(json!({"type": "configured", "yolo": on && yolo}));
                     }
@@ -848,7 +848,7 @@ pub async fn run_chat_with(
                     Some(m) if m.get("method").is_some() && m.get("id").is_some() => {
                         if m["method"] != "session/request_permission" {
                             if let Some(p) = &process {
-                                let reply = json!({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "Marv OS doesn't offer this."}});
+                                let reply = json!({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "Nebula doesn't offer this."}});
                                 let _ = p.stdin.send(reply.to_string());
                             }
                             continue;

@@ -45,5 +45,5 @@ Write-Host "== $Exe output"
 if (Test-Path $out) { Get-Content $out }
 if (Test-Path $err) { Get-Content $err }
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-if (-not $ready) { Write-Error "Marv desktop didn't reach ready within ${limit}s"; exit 1 }
-Write-Host "Marv desktop reached ready in ${waited}s"
+if (-not $ready) { Write-Error "Nebula didn't reach ready within ${limit}s"; exit 1 }
+Write-Host "Nebula reached ready in ${waited}s"

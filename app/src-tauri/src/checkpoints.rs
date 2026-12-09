@@ -104,9 +104,9 @@ fn run_pathspecs(dir: &Path, args: &[&str], index: Option<&Path>, literal: bool)
     // A fixed name for the checkpoints' commits (the person's git may have none set), and no hooks or pager. Paths
     // are literal: a file named `[draft]*.md` is that file, not a pattern (restore passes the diff's paths back).
     for (k, v) in [
-        ("GIT_AUTHOR_NAME", "Marv OS"),
+        ("GIT_AUTHOR_NAME", "Nebula"),
         ("GIT_AUTHOR_EMAIL", "checkpoints@marv.local"),
-        ("GIT_COMMITTER_NAME", "Marv OS"),
+        ("GIT_COMMITTER_NAME", "Nebula"),
         ("GIT_COMMITTER_EMAIL", "checkpoints@marv.local"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_OPTIONAL_LOCKS", "0"),
@@ -258,7 +258,7 @@ impl Book {
             _ => return Err(gist(&out.stderr)),
         }
         let tree = git(&self.top, &["write-tree"], Some(&index))?;
-        let commit = git(&self.top, &["commit-tree", &tree, "-m", "Marv OS checkpoint"], None)?;
+        let commit = git(&self.top, &["commit-tree", &tree, "-m", "Nebula checkpoint"], None)?;
         Ok(Snapshot { commit, tree })
     }
 

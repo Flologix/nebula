@@ -154,7 +154,7 @@ fn take_over_before_start(identifier: &str) -> Option<String> {
     take_over_hung_windows(&data, chats, &instance::Machine, std::process::id(), &launcher())
 }
 
-/// Marv OS opened again (a second launch, which then exits): its one window, shown and in front.
+/// Nebula opened again (a second launch, which then exits): its one window, shown and in front.
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -830,7 +830,7 @@ async fn plan_login_start(desktop: State<'_, Desktop>, email: String) -> Result<
     plan::login_start(&desktop.plan_ctx(), &email).await
 }
 
-/// The Marv plan: the emailed code signs this computer in ("Marv OS on <hostname>"). Its OpenRouter key goes where an
+/// The Marv plan: the emailed code signs this computer in ("Nebula on <hostname>"). Its OpenRouter key goes where an
 /// OpenRouter key lives, unless the person has their own (then `ownKey`: the page offers the plan's instead).
 #[tauri::command]
 async fn plan_login_verify(
@@ -1192,7 +1192,7 @@ async fn create_chat(
             return Err(marv_session::roles::unknown_role(&roles, name));
         }
     }
-    // Another agent (the harness plan: Claude Code, OpenCode, Gemini CLI, Antigravity): only a name Marv OS knows,
+    // Another agent (the harness plan: Claude Code, OpenCode, Gemini CLI, Antigravity): only a name Nebula knows,
     // only if it's installed. Its role's prompt goes to it at start.
     let harness = harness.filter(|h| !h.is_empty());
     if let Some(name) = &harness {
@@ -1256,7 +1256,7 @@ async fn create_chat(
     made
 }
 
-/// One harness Marv OS can run chats with, for Settings → Harnesses (the harness plan, phase 2).
+/// One harness Nebula can run chats with, for Settings → Harnesses (the harness plan, phase 2).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HarnessInfo {
@@ -1331,11 +1331,11 @@ fn folder_in_git(desktop: State<'_, Desktop>, folder: String) -> bool {
             .is_ok_and(|full| git_out(std::path::Path::new(&full), &["rev-parse", "--verify", "HEAD"]).is_some())
 }
 
-/// A harness name a chat may be made with: one Marv OS knows (never Marv's own), installed here.
+/// A harness name a chat may be made with: one Nebula knows (never Marv's own), installed here.
 fn check_harness(name: &str) -> Result<(), String> {
     let agent = marv_web::terminal_agents::find(name)
         .filter(|a| a.id != marv_web::terminal_agents::MARV)
-        .ok_or_else(|| format!("\"{}\" isn't an agent Marv OS can run.", marv_core::printable(name)))?;
+        .ok_or_else(|| format!("\"{}\" isn't an agent Nebula can run.", marv_core::printable(name)))?;
     match agent.installed() {
         Some(_) => Ok(()),
         None => Err(agent.not_installed()),
@@ -1355,7 +1355,7 @@ struct TerminalAgentInfo {
     kind: marv_web::terminal_agents::Kind,
 }
 
-/// Every coding agent Marv OS can run in a chat's terminal (`marv_web::terminal_agents`), installed or not: the known
+/// Every coding agent Nebula can run in a chat's terminal (`marv_web::terminal_agents`), installed or not: the known
 /// ones, the person's shell and the agents they added.
 #[tauri::command]
 fn terminal_agents() -> Vec<TerminalAgentInfo> {
@@ -1409,7 +1409,7 @@ fn remove_own_agent(desktop: State<'_, Desktop>, id: String) -> Result<Vec<marv_
     Ok(list)
 }
 
-/// Git for Windows' winget package: Marv OS's checkpoints, turns, worktrees and the Git tab all run `git`.
+/// Git for Windows' winget package: Nebula's checkpoints, turns, worktrees and the Git tab all run `git`.
 const GIT_PACKAGE: &str = "Git.Git";
 
 /// Whether this is Windows without `git` on the PATH, or a Mac without the developer tools (`/usr/bin/git` is there
@@ -1427,7 +1427,7 @@ fn git_missing() -> bool {
     cfg!(windows) && marv_session::paths::on_path("git").is_none()
 }
 
-/// Installs one of the packages Marv OS offers with winget: an agent's from [`marv_web::terminal_agents::AGENTS`],
+/// Installs one of the packages Nebula offers with winget: an agent's from [`marv_web::terminal_agents::AGENTS`],
 /// or Git. Only those: the page names a package, never a command, so nothing else can be installed through here.
 /// winget shows the publisher's own installer (and Windows asks before one that installs for every user); what it
 /// said is returned, for the page.
@@ -1439,11 +1439,11 @@ async fn install_package(id: String) -> Result<String, String> {
             .arg("--install")
             .spawn()
             .map_err(|e| format!("Couldn't start the installer ({e})."))?;
-        return Ok("Apple's developer tools installer is open: finish it, then restart Marv OS.".into());
+        return Ok("Apple's developer tools installer is open: finish it, then restart Nebula.".into());
     }
     let offered = id == GIT_PACKAGE || marv_web::terminal_agents::AGENTS.iter().any(|a| a.winget == Some(id.as_str()));
     if !cfg!(windows) || !offered {
-        return Err(format!("{id} isn't a package Marv OS installs."));
+        return Err(format!("{id} isn't a package Nebula installs."));
     }
     let out = tokio::task::spawn_blocking(move || {
         marv_core::process::command("winget")
@@ -1784,7 +1784,7 @@ async fn chat_terminal_open(app: AppHandle, id: String, cols: u16, rows: u16, on
     start_chat_terminal(&app, &id, cols, rows, Some(on_data), false)
 }
 
-/// Starts chat `id`'s terminal (or shows the running one on `on_data`). `unattended`: Marv OS starts it for mail with
+/// Starts chat `id`'s terminal (or shows the running one on `on_data`). `unattended`: Nebula starts it for mail with
 /// nobody watching, so inside the outer sandbox; one the person opens runs as their terminal would (the sandbox only in
 /// a Home chat). A Marv chat's terminal takes the chat's door (its mesh name); Claude Code's, Codex's and OpenCode's get
 /// its mesh tools. Nothing loads the chat headless while it runs (one process per conversation). Its turns reach
@@ -4479,7 +4479,7 @@ fn usage_view(desktop: State<'_, Desktop>) -> Result<UsageView, String> {
 }
 
 /// What the coding agents spent over the last `days` days (1 to 90), from their own history on this computer
-/// ([`agent_usage`]): Claude Code, Codex and OpenCode, in Marv OS or not. Read off the main thread (a month of session
+/// ([`agent_usage`]): Claude Code, Codex and OpenCode, in Nebula or not. Read off the main thread (a month of session
 /// files is tens of megabytes the first time).
 #[tauri::command]
 async fn agent_usage(days: u64) -> Result<agent_usage::AgentUsage, String> {
@@ -4794,7 +4794,7 @@ pub fn run() {
     // never gets here, so the launcher and its app are one instance; a second launch's launcher just passes on its
     // app's exit.
     let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        applog::info("start", "Marv OS was opened again: showing its window");
+        applog::info("start", "Nebula was opened again: showing its window");
         show_main_window(app);
     }));
     // Native dialogs (and their parent window) only on a display that has them: a headless GTK backend (Broadway)
@@ -5196,8 +5196,8 @@ async fn watch_page(app: AppHandle, every: std::time::Duration) {
                     // The window can't say it: a desktop notification does.
                     tauri::async_runtime::spawn_blocking(|| {
                         let _ = notify_rust::Notification::new()
-                            .appname("Marv")
-                            .summary("Marv")
+                            .appname("Nebula")
+                            .summary("Nebula")
                             .body(watchdog::RELOADING_TEXT)
                             .show();
                     });
@@ -5364,7 +5364,7 @@ async fn update_available(app: AppHandle, desktop: State<'_, Desktop>) -> Result
     Ok(latest.and_then(|latest| update::newer(&current, &latest)))
 }
 
-/// Settings › About: whether Marv OS checks for a newer release.
+/// Settings › About: whether Nebula checks for a newer release.
 #[tauri::command]
 fn update_check_on(desktop: State<'_, Desktop>) -> bool {
     desktop.store.settings().update_check != Some(false)
@@ -5454,7 +5454,7 @@ async fn switch_agent(
         return Err("A team member keeps its agent: its role and the team's mail are set up for it.".into());
     }
     let from = for_chat(chat.harness.as_deref());
-    let to = find(&agent).ok_or_else(|| format!("\"{}\" isn't an agent Marv OS can run.", marv_core::printable(&agent)))?;
+    let to = find(&agent).ok_or_else(|| format!("\"{}\" isn't an agent Nebula can run.", marv_core::printable(&agent)))?;
     if to.id == from.id {
         return Err(format!("This chat already runs {}.", to.title));
     }

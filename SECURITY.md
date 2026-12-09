@@ -10,7 +10,7 @@ steps or a small project that reproduces it.
 
 ## What is in scope
 
-Marv OS runs coding agents on your machine, so the interesting problems are about what an agent can reach or do
+Nebula runs coding agents on your machine, so the interesting problems are about what an agent can reach or do
 without you knowing:
 
 - escapes from the command sandbox (bubblewrap on Linux, Seatbelt on macOS), such as reading your home folder, keys or
@@ -20,8 +20,8 @@ without you knowing:
 - text from outside (a web page, an MCP server, another chat) being treated as instructions;
 - the desktop app starting an agent with more access than it shows you.
 
-Problems in third-party agents that Marv OS launches (Claude Code, Codex and so on) belong to those projects, unless
-Marv OS gives them access it should not.
+Problems in third-party agents that Nebula launches (Claude Code, Codex and so on) belong to those projects, unless
+Nebula gives them access it should not.
 
 ## What to expect
 

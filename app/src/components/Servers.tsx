@@ -95,7 +95,7 @@ export function Servers({
   }
 
   async function remove(serverName: string) {
-    if (!(await ask(`Remove ${serverName} from ~/.marv/mcp.json? It stops being offered in every folder.`, { title: "Marv", kind: "warning" })))
+    if (!(await ask(`Remove ${serverName} from ~/.marv/mcp.json? It stops being offered in every folder.`, { title: "Nebula", kind: "warning" })))
       return;
     try {
       await desktop.mcpRemove(serverName);

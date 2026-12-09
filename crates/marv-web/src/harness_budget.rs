@@ -46,7 +46,7 @@ pub struct HarnessBudget {
     core: String,
     /// Whether the turn about to start is unattended (the desktop sets it with a timer's or mail's message).
     woken: Arc<AtomicBool>,
-    /// Whether the running turn is: what its Marv OS tool calls see (`HarnessCalls`).
+    /// Whether the running turn is: what its Nebula tool calls see (`HarnessCalls`).
     turn_woken: Arc<AtomicBool>,
     approver: Arc<dyn Approver>,
     notify: OnBudget,

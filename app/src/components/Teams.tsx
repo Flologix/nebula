@@ -131,12 +131,12 @@ export function Teams({
   }
 
   async function revoke(r: MeshRule) {
-    if (!(await ask(`Revoke "${ruleName(r)}"? Chats it covered ask again before messaging each other.`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Revoke "${ruleName(r)}"? Chats it covered ask again before messaging each other.`, { title: "Nebula", kind: "warning" }))) return;
     await guard(async () => setState(await desktop.revokeRule(r.id)));
   }
 
   async function stopTeam(r: MeshRule) {
-    if (!(await ask(`Stop every chat "${ruleName(r)}" covers? Their turns stop, their agents end with everything they started, and they stay paused until you resume each one.`, { title: "Marv", kind: "warning" })))
+    if (!(await ask(`Stop every chat "${ruleName(r)}" covers? Their turns stop, their agents end with everything they started, and they stay paused until you resume each one.`, { title: "Nebula", kind: "warning" })))
       return;
     await guard(async () => setNotice(`${await desktop.stopTeam(r.id)} stopped.`));
   }
@@ -405,7 +405,7 @@ function Background({ grants, onGrants, onError }: { grants: ChatGrants | null; 
   }
 
   async function revoke(grant: ChatGrant) {
-    if (!(await ask(`Stop "${grant.title || "this chat"}" working while you're away? It asks you for everything again from its next call.`, { title: "Marv", kind: "warning" })))
+    if (!(await ask(`Stop "${grant.title || "this chat"}" working while you're away? It asks you for everything again from its next call.`, { title: "Nebula", kind: "warning" })))
       return;
     await run(() => desktop.revokeGrant(grant.id));
   }

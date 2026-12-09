@@ -31,7 +31,7 @@ import type { WorkView } from "./work";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** A newer Marv OS release than this build (`update.rs`). */
+/** A newer Nebula release than this build (`update.rs`). */
 export interface UpdateInfo {
   version: string;
   notesUrl: string;
@@ -470,7 +470,7 @@ export interface MarvConfigPatch {
   meshCards?: boolean;
 }
 
-/** A harness Marv OS can run chats with (the harness plan): `path` null when it isn't installed. */
+/** A harness Nebula can run chats with (the harness plan): `path` null when it isn't installed. */
 /** A coding agent for a chat's terminal (`terminal_agents`). */
 export interface TerminalAgent {
   id: string;
@@ -479,7 +479,7 @@ export interface TerminalAgent {
   install: string;
   /** Its winget package, on Windows only: the new chat's picker offers Install for it. */
   winget: string | null;
-  /** One Marv OS knows, one the person added (Settings > Agents), or their shell (a plain terminal). */
+  /** One Nebula knows, one the person added (Settings > Agents), or their shell (a plain terminal). */
   kind: "known" | "own" | "shell";
 }
 
@@ -737,7 +737,7 @@ export const desktop = {
   removeOwnAgent: (id: string) => invoke<OwnAgent[]>("remove_own_agent", { id }).then(named),
   /** Windows without `git` on the PATH: checkpoints, turns, worktrees and the Git tab need it. */
   gitMissing: () => invoke<boolean>("git_missing"),
-  /** Installs an agent's winget package (or `Git.Git`) and says what winget said; only those Marv OS offers. */
+  /** Installs an agent's winget package (or `Git.Git`) and says what winget said; only those Nebula offers. */
   installPackage: (id: string) => invoke<string>("install_package", { id }),
   /** Turns the outer sandbox for harness chats on or off: from each chat's next start. */
   setHarnessSandbox: (on: boolean) => invoke<HarnessInfo[]>("set_harness_sandbox", { on }),
@@ -810,7 +810,7 @@ export const desktop = {
   watchdogNotice: () => invoke<string | null>("watchdog_notice"),
   /** The latest release when it's newer than this build: checked at most once a day, none when off or offline. */
   updateAvailable: () => invoke<UpdateInfo | null>("update_available"),
-  /** Settings › About: whether Marv OS checks for a newer release. */
+  /** Settings › About: whether Nebula checks for a newer release. */
   updateCheckOn: () => invoke<boolean>("update_check_on"),
   setUpdateCheck: (on: boolean) => invoke<void>("set_update_check", { on }),
   /** Kernel #41: how many hang reports there are, and where. */
@@ -833,7 +833,7 @@ export const desktop = {
    * by `harness` (none: Marv); the chat and the first message to type into its terminal. */
   startTriage: (harness: string | null) => invoke<[ChatRecord, string]>("start_triage", { harness }),
   logsRecent: () => invoke<string>("logs_recent"),
-  /** The desktop app's own version (Marv OS, e.g. 1.0.0-beta.1): tauri.conf's, which the release build stamps. */
+  /** The desktop app's own version (Nebula, e.g. 1.0.0-beta.1): tauri.conf's, which the release build stamps. */
   appVersion: () => getVersion(),
   /** Your mesh rules (~/.marv/mesh/policies.json). */
   meshRules: () => invoke<MeshRules>("mesh_rules"),
@@ -859,7 +859,7 @@ export const desktop = {
   /** Your click: a grant's spend cap a day, in dollars. */
   setGrantCap: (id: number, usd: number) => invoke<ChatGrants>("set_grant_cap", { id, usd }),
   usageView: () => invoke<UsageView>("usage_view"),
-  /** The agents' usage over the last `days` days, from their own history (in Marv OS or not): an estimate at list prices. */
+  /** The agents' usage over the last `days` days, from their own history (in Nebula or not): an estimate at list prices. */
   agentUsage: (days: number) => invoke<AgentUsage>("agent_usage", { days }),
   /** Work by project over the last `days` days, in the person's days: `folders` show even with none; `roots` (the
    * spaces) group the folders outside a git repository. */

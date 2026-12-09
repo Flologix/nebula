@@ -373,7 +373,7 @@ pub fn withheld(name: &str) -> bool {
 }
 
 /// What a running Claude Code session sets for the commands it starts: its session markers, effort, and the token and
-/// socket of its messaging. Marv OS started from inside one (a terminal's `claude` ran it) would hand them on to every
+/// socket of its messaging. Nebula started from inside one (a terminal's `claude` ran it) would hand them on to every
 /// agent it runs: the agent then took itself for a child session and saved no transcript (so no `--resume`), and got
 /// the parent's messaging token. Never passed; the person's own Claude settings (`CLAUDE_CONFIG_DIR`, a provider's
 /// `CLAUDE_CODE_USE_…`) still are.
@@ -397,7 +397,7 @@ pub const PARENT_SESSION: &[&str] = &[
 /// `config_file`: where Claude Code reads its MCP servers instead (the mesh and the person's apps, [`mcp_config`]).
 fn extra_args(mesh: Option<(PathBuf, PathBuf)>, brief: Option<&str>, yolo: bool, config_file: Option<&str>) -> Vec<String> {
     let mut args = Vec::new();
-    // What Marv OS is and what the person sees around the chat, then the mesh and the team.
+    // What Nebula is and what the person sees around the chat, then the mesh and the team.
     let mut told = vec![crate::terminal_agents::MARV_OS_BRIEF.to_string()];
     let mut allowed = Vec::new();
     if let Some(file) = config_file {
@@ -855,11 +855,11 @@ pub fn terminal_settings(events: &str, own_status_line: bool) -> String {
             crate::terminal_agents::shell_quote(&exe),
             crate::terminal_agents::shell_quote(events)
         );
-        let status = format!("{append} --echo 'Marv OS'");
+        let status = format!("{append} --echo 'Nebula'");
         (append, status)
     } else {
         let append = format!("tr -d '\\n' >> {events}; echo >> {events}");
-        let status = format!("{append}; echo 'Marv OS'");
+        let status = format!("{append}; echo 'Nebula'");
         (append, status)
     };
     let hook = json!([{"hooks": [{"type": "command", "command": append}]}]);
@@ -1035,7 +1035,7 @@ fn add_binds(plan: &mut marv_sandbox::Plan, binds: Vec<marv_sandbox::Bind>) {
     }
 }
 
-/// The request id of the `initialize` Marv OS sends each new `claude`, for its models.
+/// The request id of the `initialize` Nebula sends each new `claude`, for its models.
 const MODELS_REQUEST: &str = "marv-os-models";
 /// The request id of a `set_model`.
 const SET_MODEL_REQUEST: &str = "marv-os-set-model";
@@ -1358,7 +1358,7 @@ pub async fn run_chat_with(
                         let id = r["request_id"].as_str().unwrap_or_default().to_string();
                         let Some(p) = &process else { continue };
                         if request["subtype"] != "can_use_tool" {
-                            let reply = json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Marv OS doesn't handle this request."}});
+                            let reply = json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Nebula doesn't handle this request."}});
                             let _ = p.stdin.send(reply.to_string());
                             continue;
                         }
@@ -1532,7 +1532,7 @@ mod tests {
         assert_eq!(args.iter().filter(|a| *a == "--allowedTools").count(), 1, "one list: a second flag would replace it");
         let off = extra_args(None, None, false, None);
         assert!(!off.iter().any(|a| a == "--permission-mode" || a == "--allowedTools"), "{off:?}");
-        // Told what Marv OS is, on the mesh or not.
+        // Told what Nebula is, on the mesh or not.
         let told = |args: &[String]| args.iter().position(|a| a == "--append-system-prompt").map(|i| args[i + 1].clone());
         assert!(told(&off).unwrap().starts_with(crate::terminal_agents::MARV_OS_BRIEF));
         assert!(told(&args).unwrap().contains(MESH_PROMPT));
@@ -1583,7 +1583,7 @@ mod tests {
         };
         run(settings["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap(), "{\n  \"hook_event_name\": \"Stop\"\n}\n");
         let shown = run(settings["statusLine"]["command"].as_str().unwrap(), "{\"cost\": {\"total_cost_usd\": 0.25}}");
-        assert_eq!(shown.trim(), "Marv OS");
+        assert_eq!(shown.trim(), "Nebula");
         let lines: Vec<Value> =
             std::fs::read_to_string(&events).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines[0]["hook_event_name"], "Stop");

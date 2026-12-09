@@ -1,4 +1,4 @@
-# Marv desktop
+# Nebula desktop
 
 Marv in a window. You pick a **Marv folder** once (for example `~/Projects` or a new `~/Marv`). The left pane shows its tree, where you can make, rename and trash folders. A chat runs Marv on whichever folder is selected: Marv reads and changes everything below that folder, runs sandboxed commands and edits on its own, and asks you, in the window, before anything leaves the sandbox. Every chat belongs to a folder and picks up where it left off when you reopen it.
 
@@ -79,7 +79,7 @@ Your home folder and anything above it are refused.
 
 ## Install it on macOS
 
-Download `Marv_<version>_aarch64.dmg` from the release and drag Marv to Applications: the app bundle is the launcher entry (Launchpad, Spotlight, the Dock). It's signed ad hoc, not with a Developer ID, so open it the first time with System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Marv.app` (on macOS 14 only, right-click → **Open** works too). From a clone, `app/install-desktop.sh` builds Marv.app and copies it to /Applications instead (`--uninstall` removes it); a local build isn't quarantined. Open a folder from a terminal with `open -a Marv --args "$PWD"` (an absolute path, since the app starts in `/`; if Marv is already open, it only comes to the front).
+Download `Marv_<version>_aarch64.dmg` from the release and drag Nebula to Applications: the app bundle is the launcher entry (Launchpad, Spotlight, the Dock). It's signed ad hoc, not with a Developer ID, so open it the first time with System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Nebula.app` (on macOS 14 only, right-click → **Open** works too). From a clone, `app/install-desktop.sh` builds Nebula.app and copies it to /Applications instead (`--uninstall` removes it); a local build isn't quarantined. Open a folder from a terminal with `open -a Nebula --args "$PWD"` (an absolute path, since the app starts in `/`; if Nebula is already open, it only comes to the front).
 
 On macOS a notification is sent as Marv (its name and icon, its settings in System Settings → Notifications); clicking one brings the window up but doesn't switch to the chat. Dictation is the system's (Globe key twice); links open with `open`.
 
@@ -93,11 +93,11 @@ You need Rust and Node; on Linux also bubblewrap and WebKitGTK 4.1 (`webkit2gtk-
 cd app
 npm install
 npx tauri dev        # the app, with hot reload
-npx tauri build      # .deb and .AppImage (macOS: Marv.app and a .dmg) in target/release/bundle
+npx tauri build      # .deb and .AppImage (macOS: Nebula.app and a .dmg) in target/release/bundle
 npm test             # the transcript's tests (plain Node)
 ```
 
-**Linux note:** WebKitGTK's DMA-BUF renderer crashes on some Wayland + NVIDIA setups ("Error 71 (Protocol error)"). Marv desktop sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for itself. To keep the renderer, set the variable to `0`.
+**Linux note:** WebKitGTK's DMA-BUF renderer crashes on some Wayland + NVIDIA setups ("Error 71 (Protocol error)"). Nebula sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` for itself. To keep the renderer, set the variable to `0`.
 
 **In a browser:**
 1. Run `cargo run -p marv-web`.

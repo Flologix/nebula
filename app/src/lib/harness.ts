@@ -1,4 +1,4 @@
-/** The agents Marv OS can run chats with besides Marv (the harness plan): their record names and titles. */
+/** The agents Nebula can run chats with besides Marv (the harness plan): their record names and titles. */
 export const HARNESS_TITLES: Record<string, string> = {
   marv: "Marv",
   "claude-code": "Claude Code",

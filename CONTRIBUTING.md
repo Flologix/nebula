@@ -1,4 +1,4 @@
-# Contributing to Marv OS
+# Contributing to Nebula
 
 Thanks for helping. This file covers how to build, test and send a change. By contributing you agree that your
 contribution is licensed under the Apache License 2.0, as Section 5 of the license says. There is no CLA to sign.

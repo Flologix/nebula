@@ -144,7 +144,7 @@ fn mesh_mcp(socket: &std::path::Path) -> ExitCode {
         return ExitCode::from(1);
     }
     let Ok(stream) = marv_fs::local_socket::connect_blocking(socket) else {
-        eprintln!("marv __mesh-mcp: can't reach {} (is Marv OS running?)", socket.display());
+        eprintln!("marv __mesh-mcp: can't reach {} (is Nebula running?)", socket.display());
         return ExitCode::from(1);
     };
     let Ok(mut to) = stream.try_clone() else { return ExitCode::from(1) };
@@ -233,8 +233,8 @@ mod tests {
             Some(Ok(HelperMode::AppendLine { file: "C:\\e.jsonl".into(), line: Some("{}".into()), echo: None }))
         );
         assert_eq!(
-            from_args(&args(&["__append-line", "e.jsonl", "--echo", "Marv OS"])),
-            Some(Ok(HelperMode::AppendLine { file: "e.jsonl".into(), line: None, echo: Some("Marv OS".into()) }))
+            from_args(&args(&["__append-line", "e.jsonl", "--echo", "Nebula"])),
+            Some(Ok(HelperMode::AppendLine { file: "e.jsonl".into(), line: None, echo: Some("Nebula".into()) }))
         );
         assert!(matches!(from_args(&args(&["__append-line"])), Some(Err(_))));
         assert_eq!(

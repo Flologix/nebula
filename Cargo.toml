@@ -7,7 +7,7 @@ version = "0.16.5"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Flologix"]
-repository = "https://github.com/Flologix/marv-os"
+repository = "https://github.com/Flologix/nebula"
 rust-version = "1.99"
 
 [workspace.dependencies]

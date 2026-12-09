@@ -70,7 +70,7 @@ function Row({ row, chat: record, onOpen, onDone }: { row: AgentRow; chat?: Chat
     try {
       await desktop.chatSignal(chat, kind);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "error" });
+      void say(String(e), { title: "Nebula", kind: "error" });
     }
     onDone();
   }
@@ -118,7 +118,7 @@ function Row({ row, chat: record, onOpen, onDone }: { row: AgentRow; chat?: Chat
 const tokens = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
 
 /**
- * What the agents spent, from their own history on this computer: Claude Code's, Codex's and OpenCode's, in Marv OS
+ * What the agents spent, from their own history on this computer: Claude Code's, Codex's and OpenCode's, in Nebula
  * or in another terminal. Its cost is the same tokens at list prices, so it says what a subscription saves, not what it
  * bills.
  */
@@ -144,7 +144,7 @@ export function AgentUsagePanel() {
     <div className="act-section agent-usage">
       <div className="act-head">
         <h3>Agents' usage</h3>
-        <span className="faint">from each agent's own history, in Marv OS or not · at list prices, not your plan's bill</span>
+        <span className="faint">from each agent's own history, in Nebula or not · at list prices, not your plan's bill</span>
         <span className="segmented act-total" role="radiogroup" aria-label="Days">
           {[1, 7, 30].map((d) => (
             <button key={d} role="radio" aria-checked={days === d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>
@@ -477,13 +477,13 @@ export function Permissions() {
   }, [load]);
 
   async function revoke(what: { kind: "rule" | "grant" | "timer"; id: number }, text: string) {
-    if (!(await ask(`Revoke this? ${text}`, { title: "Marv", kind: "warning" }))) return;
+    if (!(await ask(`Revoke this? ${text}`, { title: "Nebula", kind: "warning" }))) return;
     try {
       if (what.kind === "rule") await desktop.revokeRule(what.id);
       else if (what.kind === "grant") await desktop.revokeGrant(what.id);
       else await desktop.removeTimer(what.id);
     } catch (e) {
-      void say(String(e), { title: "Marv", kind: "error" });
+      void say(String(e), { title: "Nebula", kind: "error" });
     }
     load();
   }

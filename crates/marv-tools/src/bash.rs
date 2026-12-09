@@ -25,7 +25,7 @@
 //! - marv-rs: a confined `git_write` command (bubblewrap, a plain `.git`, not a setup change: `git_write_unasked`)
 //!   gets `.git` writable with what git runs programs from read-only on top (`git_guard::git_write_guard`), so
 //!   commits, branches and merges don't ask. One that fails on those parts gets `GIT_SETUP_HINT`. A git worktree whose
-//!   records check out (a Marv OS team member's) gets the same, built from the repository's common `.git` and the
+//!   records check out (a Nebula team member's) gets the same, built from the repository's common `.git` and the
 //!   worktree's own folder in it, with the pointers read-only (`worktree_git_write_allowed`); a chat with a role's write
 //!   set, a turn that sees the project read-only, or a caller that made the shared `.git` read-only still asks.
 //! - Notes after the output: the stand-in home (`touches_hidden_home`), the missing network (not for 126/127; a
@@ -750,7 +750,7 @@ async fn wait_for_git_write(root: &Path, cancel: &tokio_util::sync::Cancellation
 }
 
 /// After a timeout's list of what still ran: the usual cause, a program done with its work that never exits. Seen in
-/// a Marv OS simulation (2026-11-08): a CDP script printed "screenshot saved" and then held the command for its whole
+/// a Nebula simulation (2026-11-08): a CDP script printed "screenshot saved" and then held the command for its whole
 /// 120 s, its socket and server still open, and the model blamed Chromium.
 pub const STILL_RUNNING_NOTE: &str = "A program that has finished its work but keeps a server, socket or timer open never exits: close them or end it yourself (process.exit() in a Node script), so the command ends when the work does.";
 
@@ -1405,7 +1405,7 @@ mod tests {
         assert!(!failed.output.contains("nothing matched"), "{}", failed.output);
     }
 
-    /// A Marv OS simulation (2026-11-08): a script done with its work that never exited held the command for 120 s,
+    /// A Nebula simulation (2026-11-08): a script done with its work that never exited held the command for 120 s,
     /// and "timed out" alone led the model to blame the wrong process. The timeout names what still ran.
     #[tokio::test]
     async fn a_timeout_names_what_was_still_running() {
@@ -2084,7 +2084,7 @@ mod tests {
         (top, ctx, main, common)
     }
 
-    /// A worker in a git worktree (what a Marv OS team member works in) commits, merges and branches without asking:
+    /// A worker in a git worktree (what a Nebula team member works in) commits, merges and branches without asking:
     /// the repository's objects, refs and its own HEAD and index are writable, and everything git follows to run a
     /// program, or to find the repository, is not.
     #[tokio::test]

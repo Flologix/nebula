@@ -173,16 +173,16 @@ export function ChatView({
     if (!chatId || !worktree) return;
     const sure = await ask(
       `Move this chat back to its folder? It starts a new conversation there. Branch ${worktree.branch} and its worktree are kept for you to merge.`,
-      { title: "Marv", kind: "warning" },
+      { title: "Nebula", kind: "warning" },
     );
     if (!sure) return;
     try {
       const said = await desktop.moveChatToFolder(chatId);
       setWorktree(null);
       setOpen(false);
-      await say(said, { title: "Marv" });
+      await say(said, { title: "Nebula" });
     } catch (e) {
-      await say(String(e), { title: "Marv", kind: "error" });
+      await say(String(e), { title: "Nebula", kind: "error" });
     }
   }
 
@@ -1058,7 +1058,7 @@ function AgentChip({ chatId, harness, onSwitched }: { chatId: string; harness?: 
   async function to(agent: TerminalAgent) {
     const sure = await ask(
       `Switch this chat to ${agent.name}? ${harnessTitle(harness)}'s terminal ends; ${agent.name} starts in this folder and is given the conversation so far.`,
-      { title: "Marv", kind: "info" },
+      { title: "Nebula", kind: "info" },
     );
     if (!sure) return;
     setBusy(true);
@@ -1135,7 +1135,7 @@ function TurnsChip({ chatId }: { chatId: string }) {
   async function restore(t: ChatTurn) {
     const sure = await ask(
       `Put the files back as they were before turn ${t.n}? Changes since (by any turn, or yours) are undone; this restore is kept as a turn, so you can undo it the same way. Let the agent finish its turn first.`,
-      { title: "Marv", kind: "warning" },
+      { title: "Nebula", kind: "warning" },
     );
     if (!sure) return;
     setBusy(true);
@@ -1273,19 +1273,19 @@ function BranchChip({ chatId, onGone }: { chatId: string; onGone?: () => void })
       kind === "merge"
         ? `Merge ${status.branch} into ${status.into ?? "the folder's branch"}?${status.uncommitted > 0 ? ` Its ${plural(status.uncommitted, "uncommitted change")} are committed first.` : ""} Then its worktree, branch and this chat are removed.`
         : `Discard ${status.branch}? Its worktree, branch and this chat are removed, and its work with them${status.commits + status.uncommitted > 0 ? ` (${plural(status.commits, "commit")}, ${plural(status.uncommitted, "uncommitted change")})` : ""}.`,
-      { title: "Marv", kind: "warning" },
+      { title: "Nebula", kind: "warning" },
     );
     if (!sure) return setBusy(false);
     try {
       const said = kind === "merge" ? await desktop.worktreeMerge(chatId) : await desktop.worktreeDiscard(chatId);
       setOpen(false);
-      await say(said, { title: "Marv" });
+      await say(said, { title: "Nebula" });
       // The chat is gone: so are its terminals (the agent's and the Git tab's).
       forgetTerm(`chat:${chatId}`);
       forgetTerm(`git:${chatId}`);
       onGone?.();
     } catch (e) {
-      await say(String(e), { title: "Marv", kind: "error" });
+      await say(String(e), { title: "Nebula", kind: "error" });
     } finally {
       setBusy(false);
     }

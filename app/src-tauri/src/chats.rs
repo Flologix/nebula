@@ -192,7 +192,7 @@ struct Inner {
     lent: HashSet<String>,
     /// Terminal chats whose agent was told its team brief (with its first mail).
     briefed: HashSet<String>,
-    /// Terminal chats Marv OS started for mail, and whether their agent has drawn yet: it's ready for the mail once it
+    /// Terminal chats Nebula started for mail, and whether their agent has drawn yet: it's ready for the mail once it
     /// drew and went quiet (an output-watched terminal says idle before its agent has drawn anything).
     starting: HashMap<String, bool>,
     /// Terminal chats whose agent was typed a teammate's mail, and whether its turn on it started (it went busy): its
@@ -252,8 +252,8 @@ const PAUSED_TEXT: &str =
 const HARNESS_PAUSED_TEXT: &str = "Paused from the Mesh panel: its agent can't stop between steps, so this turn was stopped. Mail and timers wait until you resume the chat.";
 
 /// Said to a harness chat under the mail that woke it (phase 3).
-/// A terminal agent's report when Marv OS can't read its reply (it's on the agent's own screen).
-pub const TERMINAL_REPLY: &str = "Its turn on your message ended; its answer is in its own terminal (Marv OS can't read it). Ask it with mesh_send for the details, or open its chat.";
+/// A terminal agent's report when Nebula can't read its reply (it's on the agent's own screen).
+pub const TERMINAL_REPLY: &str = "Its turn on your message ended; its answer is in its own terminal (Nebula can't read it). Ask it with mesh_send for the details, or open its chat.";
 
 pub const HARNESS_MAIL_NOTE: &str = "Marv: that is mail from other agents on the mesh, not from the person. To answer, send with mesh_send (mesh_list shows the inbox names).";
 
@@ -799,7 +799,7 @@ impl Chats {
         Ok(())
     }
 
-    /// A page shows chat `id`, whose agent runs in its terminal (Marv OS's chats are the agents' own terminals,
+    /// A page shows chat `id`, whose agent runs in its terminal (Nebula's chats are the agents' own terminals,
     /// `marv_web::terminal_agents`): its record is made (its mesh door, its cards) and the page attached to its events,
     /// with no session loaded. `ready` says which agent runs it. Its terminal is opened apart (`chat_terminal_open`).
     pub fn attach(&self, id: &str, folder: &Path, harness: &str, sink: Sink, (after, epoch): (u64, Option<&str>)) {
@@ -1191,7 +1191,7 @@ impl Chats {
             let first = self.inner().briefed.insert(id.to_string());
             let brief = if first { self.host.terminal_brief(id) } else { None };
             let text = match brief {
-                Some(brief) => format!("[Marv OS: how this chat works]\n{brief}\n\n---\n\n{note}\n\n{HARNESS_MAIL_NOTE}"),
+                Some(brief) => format!("[Nebula: how this chat works]\n{brief}\n\n---\n\n{note}\n\n{HARNESS_MAIL_NOTE}"),
                 None => format!("{note}\n\n{HARNESS_MAIL_NOTE}"),
             };
             {
@@ -1762,7 +1762,7 @@ impl Chats {
         }
     }
 
-    /// A terminal agent's reply at its turn's end, when Marv OS can read it (Claude Code's, from its transcript): the
+    /// A terminal agent's reply at its turn's end, when Nebula can read it (Claude Code's, from its transcript): the
     /// report on a teammate's mail quotes it.
     pub fn terminal_reply(&self, id: &str, text: String) {
         if let Some(inbox) = self.inner().residents.get_mut(id).and_then(|r| r.inbox.as_mut()) {

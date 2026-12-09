@@ -227,7 +227,7 @@ pub struct Resident {
     /// A harness chat's next turn is unattended (a timer's or mail's message): its budgets pause rather than ask
     /// (`crate::harness_budget`). Set by the host with the message; read and cleared when the turn starts.
     pub woken: Arc<std::sync::atomic::AtomicBool>,
-    /// A harness chat's Marv OS tool calls' state across them and its sleeps: its taint, its turn's kind (H20).
+    /// A harness chat's Nebula tool calls' state across them and its sleeps: its taint, its turn's kind (H20).
     pub harness_calls: crate::harness_mesh::HarnessCalls,
 }
 

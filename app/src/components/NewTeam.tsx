@@ -153,11 +153,11 @@ export function NewTeam({
     const kept = roleFiles.filter((r) => drafts.some((d) => d.role === r));
     const keptLine = kept.length ? ` Left as they are: ${kept.map((r) => `.marv/roles/${r}.md`).join(", ")}.` : "";
     const brief = chosen && chosen.source === "personal" && chosen.briefText ? `\n\nIts brief from ~/.marv/teams goes into the project's file, for every member's prompt:\n\n${chosen.briefText}` : "";
-    if (!(await ask(`Write .marv/team.md in ${folderName}${roleLine}?${keptLine}${brief}`, { title: "Marv", kind: "info" }))) return;
+    if (!(await ask(`Write .marv/team.md in ${folderName}${roleLine}?${keptLine}${brief}`, { title: "Nebula", kind: "info" }))) return;
     try {
       let saved = await desktop.saveTeamFile(folder, spec);
       if (saved.exists) {
-        if (!(await ask(`${folderName} already has a .marv/team.md. Replace it with this team?`, { title: "Marv", kind: "warning" }))) return;
+        if (!(await ask(`${folderName} already has a .marv/team.md. Replace it with this team?`, { title: "Nebula", kind: "warning" }))) return;
         saved = await desktop.saveTeamFile(folder, spec, true);
       }
       const kept = saved.kept.length ? ` Left as they were: ${saved.kept.join(", ")}.` : "";

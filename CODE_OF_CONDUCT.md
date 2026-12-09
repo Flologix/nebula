@@ -1,6 +1,6 @@
 # Code of conduct
 
-Marv OS follows the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
+Nebula follows the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/).
 
 In short: be respectful and constructive, assume good intent, and keep criticism about the work, not the person.
 Harassment, personal attacks, and sharing someone's private information without their permission are not accepted
