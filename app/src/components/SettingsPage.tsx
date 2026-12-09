@@ -16,7 +16,7 @@ import { reportsText, tokens } from "../lib/format";
 import { HARNESS_INSTALL, PERMISSION_MODES, permissionModes } from "../lib/harness";
 import { type PlanStatus, aboutPlan } from "../lib/plan";
 import { LINUX } from "../lib/platform";
-import { THEMES, type ThemePref, applyTheme, storedTheme } from "../lib/theme";
+import { THEMES, THEME_INFO, type ThemePref, applyTheme, storedTheme } from "../lib/theme";
 import { AUTO_ARCHIVE_CHOICES, autoArchiveDays, setAutoArchiveDays } from "../lib/chatlist";
 import { MarvPlanCard, usePlanStatus } from "./MarvPlan";
 import { ModelPicker } from "./ModelPicker";
@@ -359,12 +359,16 @@ export function SettingsPage({
         <div className="settings-list">
           <div className="settings-item">
             <span className="grow">
-              <b>Theme</b> <span className="muted">Flexoki light or dark, or Nebula's deep space</span>
+              <b>Theme</b> <span className="muted">Flexoki light or dark, Nebula's deep space, Amber, Honey, Forest or Ocean</span>
             </span>
-            <span className="segmented" role="radiogroup" aria-label="Theme">
+            <span className="theme-choices" role="radiogroup" aria-label="Theme">
               {THEMES.map((t) => (
-                <button key={t} role="radio" aria-checked={theme === t} className={theme === t ? "on" : ""} onClick={() => (setTheme(t), applyTheme(t))}>
-                  {t}
+                <button key={t} role="radio" aria-checked={theme === t} className={`theme-choice${theme === t ? " on" : ""}`} onClick={() => (setTheme(t), applyTheme(t))}>
+                  <span className="theme-swatch" style={{ background: THEME_INFO[t].paper }}>
+                    <span style={{ background: THEME_INFO[t].ink }} />
+                    <span style={{ background: THEME_INFO[t].accent }} />
+                  </span>
+                  {THEME_INFO[t].label}
                 </button>
               ))}
             </span>

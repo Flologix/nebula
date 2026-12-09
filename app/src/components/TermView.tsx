@@ -36,20 +36,36 @@ const THEME = {
   brightWhite: "#FFFCF0",
 };
 
-/** The same colors on Nebula's deep space, so a terminal sits in the page instead of a black hole in it. */
-const NEBULA_THEME = {
-  ...THEME,
-  background: "#0C0A1F",
-  black: "#0C0A1F",
-  foreground: "#EBE7FF",
-  cursor: "#EBE7FF",
-  selectionBackground: "#3A3166",
-  blue: "#7F95FF",
-  magenta: "#B98CFF",
-  brightBlack: "#6A6394",
-};
-
-const termTheme = () => (document.documentElement.dataset.theme === "nebula" ? NEBULA_THEME : THEME);
+/**
+ * The terminals' colors in the theme: a dark theme's own (its page colors, so a terminal sits in the page instead of a
+ * black hole in it); a light theme's terminals stay Flexoki dark.
+ */
+function termTheme() {
+  const css = getComputedStyle(document.documentElement);
+  if (css.colorScheme !== "dark") return THEME;
+  const v = (name: string) => css.getPropertyValue(`--${name}`).trim();
+  return {
+    ...THEME,
+    background: v("term-bg"),
+    black: v("term-bg"),
+    foreground: v("tx"),
+    cursor: v("tx"),
+    selectionBackground: v("ui-3"),
+    red: v("red"),
+    green: v("green"),
+    yellow: v("yellow"),
+    blue: v("blue"),
+    magenta: v("purple"),
+    cyan: v("cyan"),
+    white: v("tx"),
+    brightBlack: v("tx-3"),
+    brightRed: v("red"),
+    brightGreen: v("green"),
+    brightYellow: v("orange"),
+    brightBlue: v("blue"),
+    brightCyan: v("cyan"),
+  };
+}
 
 const fromBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 

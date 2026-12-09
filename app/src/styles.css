@@ -39,9 +39,11 @@
   --series-6: #008300;
   --series-7: #6250d6;
   --series-8: #e34948;
+  /* A terminal's background: dark in every theme (a light theme's terminals stay Flexoki dark). */
+  --term-bg: #100f0f;
 }
 
-/* Light is the default (paper, as asked for); dark is there for a future theme switch. */
+/* Light is the default (paper, as asked for); then dark, and the other themes after Nebula. */
 :root[data-theme="dark"] {
   --paper: #100f0f;
   --series-1: #3987e5;
@@ -97,6 +99,143 @@
   --blue-bg: rgba(127, 149, 255, 0.14);
   --orange-bg: rgba(255, 144, 102, 0.12);
   --on-accent: #0c0a1f;
+  --term-bg: #0c0a1f;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  color-scheme: dark;
+}
+
+/* Amber: an amber screen's warm glow on near-black brown. Dark; the dark theme's chart series (checked on this --paper). */
+:root[data-theme="amber"] {
+  --paper: #14100a;
+  --bg-2: #1d170e;
+  --ui: #2a2114;
+  --ui-2: #382c1a;
+  --ui-3: #4a3a22;
+  --tx-3: #7a6440;
+  --tx-2: #c09a5c;
+  --tx: #ffdca0;
+  --red: #ff6f59;
+  --orange: #ff9b3d;
+  --yellow: #ffc233;
+  --green: #a8c256;
+  --cyan: #6cc4b0;
+  --blue: #7aa7e0;
+  --purple: #c69cf0;
+  --red-bg: rgba(255, 111, 89, 0.12);
+  --green-bg: rgba(168, 194, 86, 0.13999999999999999);
+  --blue-bg: rgba(122, 167, 224, 0.13999999999999999);
+  --orange-bg: rgba(255, 155, 61, 0.12);
+  --on-accent: #14100a;
+  --term-bg: #14100a;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  color-scheme: dark;
+}
+
+/* Honey: warm yellow paper, brown ink. Light; the light theme's chart series (checked on this --paper). */
+:root[data-theme="honey"] {
+  --paper: #fff6d6;
+  --bg-2: #fbecc0;
+  --ui: #f3e0a8;
+  --ui-2: #ead497;
+  --ui-3: #dcc282;
+  --tx-3: #b09b63;
+  --tx-2: #6e5a2a;
+  --tx: #1f1606;
+  --red: #b3361f;
+  --orange: #b8560c;
+  --yellow: #8f6a00;
+  --green: #5c7a0a;
+  --cyan: #1f7a70;
+  --blue: #1f5aa0;
+  --purple: #6a3fa0;
+  --red-bg: rgba(179, 54, 31, 0.08);
+  --green-bg: rgba(92, 122, 10, 0.1);
+  --blue-bg: rgba(31, 90, 160, 0.08);
+  --orange-bg: rgba(184, 86, 12, 0.08);
+  --on-accent: #fff6d6;
+  --term-bg: #100f0f;
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  color-scheme: light;
+}
+
+/* Forest: deep green, moss and lichen. Dark; the dark theme's chart series (checked on this --paper). */
+:root[data-theme="forest"] {
+  --paper: #0d1410;
+  --bg-2: #131c16;
+  --ui: #1b271f;
+  --ui-2: #24342a;
+  --ui-3: #304436;
+  --tx-3: #5c7564;
+  --tx-2: #9db8a5;
+  --tx: #e2efe5;
+  --red: #ef6f6c;
+  --orange: #e8955a;
+  --yellow: #e0c25c;
+  --green: #6fcf86;
+  --cyan: #5cc8b8;
+  --blue: #6fa8e8;
+  --purple: #b39af0;
+  --red-bg: rgba(239, 111, 108, 0.12);
+  --green-bg: rgba(111, 207, 134, 0.13999999999999999);
+  --blue-bg: rgba(111, 168, 232, 0.13999999999999999);
+  --orange-bg: rgba(232, 149, 90, 0.12);
+  --on-accent: #0d1410;
+  --term-bg: #0d1410;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  color-scheme: dark;
+}
+
+/* Ocean: deep navy and sea light. Dark; the dark theme's chart series (checked on this --paper). */
+:root[data-theme="ocean"] {
+  --paper: #0a1220;
+  --bg-2: #101a2c;
+  --ui: #172338;
+  --ui-2: #1f2f48;
+  --ui-3: #2a3d5c;
+  --tx-3: #566b8c;
+  --tx-2: #93a8c8;
+  --tx: #e3ecf8;
+  --red: #ff7a85;
+  --orange: #ffa066;
+  --yellow: #f0cc66;
+  --green: #6fd49a;
+  --cyan: #5fd0e0;
+  --blue: #6fa0ff;
+  --purple: #a79cff;
+  --red-bg: rgba(255, 122, 133, 0.12);
+  --green-bg: rgba(111, 212, 154, 0.13999999999999999);
+  --blue-bg: rgba(111, 160, 255, 0.13999999999999999);
+  --orange-bg: rgba(255, 160, 102, 0.12);
+  --on-accent: #0a1220;
+  --term-bg: #0a1220;
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
@@ -2154,6 +2293,57 @@ img.flai {
 .agent-usage .act-head h3,
 .project-work .act-head h3 {
   margin: 0;
+}
+
+/* Settings' theme picker: a swatch of each theme's page, text and accent, and its name. */
+.theme-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 460px;
+}
+
+.theme-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 4px;
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r-lg);
+  background: none;
+  color: var(--tx-2);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.theme-choice:hover {
+  border-color: var(--ui-3);
+  color: var(--tx);
+}
+
+.theme-choice.on {
+  border-color: var(--tx);
+  color: var(--tx);
+}
+
+.theme-swatch {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 26px;
+  height: 18px;
+  padding: 3px;
+  border: 1px solid var(--ui-3);
+  border-radius: 4px;
+}
+
+.theme-swatch span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }
 
 /* Output: four tiles (value, label, change, trend), a sum line, then the table by project or by agent. */
@@ -4966,9 +5156,9 @@ button.space {
   flex: 1;
   min-height: 0;
   padding: 6px 0 0 8px;
-  /* The terminals' own dark background (TermView's THEME), edge to edge: xterm's leftover pixels under the last row
-     were its stylesheet's black. */
-  background: #100f0f;
+  /* The terminals' own dark background (TermView's `termTheme`), edge to edge: xterm's leftover pixels under the last
+     row were its stylesheet's black. */
+  background: var(--term-bg);
 }
 
 .git-term .term-wrap,
@@ -4977,7 +5167,7 @@ button.space {
 }
 
 .git-term .xterm .xterm-viewport {
-  background-color: #100f0f;
+  background-color: var(--term-bg);
 }
 
 .git-ended,
@@ -5381,12 +5571,6 @@ button.space {
   text-align: left;
   white-space: pre;
   user-select: none;
-}
-
-/* The Git tab's terminal edge, in Nebula's terminal background (TermView's NEBULA_THEME). */
-:root[data-theme="nebula"] .git-term,
-:root[data-theme="nebula"] .git-term .xterm .xterm-viewport {
-  background-color: #0c0a1f;
 }
 
 /* Nebula: Activity, Settings and the folders list let the clouds behind the page show through. */
