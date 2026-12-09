@@ -378,7 +378,16 @@ export function SettingsPage({
           <div className="muted small">a {MAKER} product</div>
           <div className="muted mono small">Version {version ?? "…"}</div>
           <pre className="ascii-logo" aria-hidden="true">
-            {NEBULA_ASCII}
+            {NEBULA_ASCII.map((row, y) => (
+              <div key={y}>
+                {row.map(([text, color], x) => (
+                  <span key={x} style={color ? { color } : undefined}>
+                    {text}
+                  </span>
+                ))}
+                {row.length === 0 && " "}
+              </div>
+            ))}
           </pre>
           <dl className="about-facts">
             <dt>Plan</dt>

@@ -1,6 +1,6 @@
 # Trademarks
 
-The Nebula name as used for this desktop app and the Nebula logo (the ringed core in a cloud), "Marv", "Marv OS" (Nebula's
+The Nebula name as used for this desktop app and the Nebula logo (the ringed planet), "Marv", "Marv OS" (Nebula's
 former name), the Martian (the pixel-art mascot) and the FlologixAI name and logo are trademarks of FlologixAI Inc.
 
 The Apache License 2.0 that covers this repository's code does not license these names or logos. Section 6 of the

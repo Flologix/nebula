@@ -5298,15 +5298,14 @@ button.space {
 /* Nebula's mark and its ASCII logo (Settings › About). */
 .nebula-mark {
   display: block;
-  border-radius: 22%;
 }
 
 .ascii-logo {
   margin: 12px auto 0;
   font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 1.15;
-  color: var(--purple);
+  font-size: 7px;
+  font-weight: 700;
+  line-height: 1.2;
   text-align: left;
   white-space: pre;
   user-select: none;

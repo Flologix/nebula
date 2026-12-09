@@ -7,16 +7,9 @@
   <sub>Formerly Marv OS. Open source under Apache-2.0.</sub>
 </p>
 
-```text
-      .   *    .  ░▒▓▓▒░    .   *
-   *     ░░▒▒▓▓████▓▓▒▒░░  .
-      ░▒▓█▓▒░ · ✦ · ░▒▓█▓▒░    .
-  .  ▒▓█▒░  ·   ◉   ·  ░▒█▓▒
-      ░▒▓█▓▒░ · ✦ · ░▒▓█▓▒░  *
-   .     ░░▒▒▓▓████▓▓▒▒░░
-      *   .   ░▒▓▓▒░  .    .
-     n   e   b   u   l   a
-```
+<p align="center">
+  <img src="assets/brand/nebula-ascii.svg" alt="Nebula's logo, a ringed planet, in colored ASCII" width="560">
+</p>
 
 ![Nebula: a chat editing a file, with the folders list on the left and the files dock on the right](.github/kernel/folders-files.png)
 
