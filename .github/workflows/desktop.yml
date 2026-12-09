@@ -1,7 +1,12 @@
-# Nebula on macOS (#208): builds the Tauri app (app/) as Nebula.app and a .dmg on Apple silicon (macos-14) and
-# Intel (macos-15-intel), then launches the built app and waits for it to reach `ready` (the window up, the bundled
-# page running and talking to the backend: packaging/desktop/smoke-macos.sh). Unsigned (ad hoc), as the release
-# builds it when no signing secrets are set. On pull requests that touch the app or the server it shares, and by hand.
+# Nebula on macOS (#208): builds the Tauri app (app/) as Nebula.app and a .dmg on Apple silicon, as the release does
+# (kernel-release.yml's build-macos: the bundled marv and lazygit included), then launches the built app and waits for
+# it to reach `ready` (the window up, the bundled page running and talking to the backend:
+# packaging/desktop/smoke-macos.sh). Unsigned (ad hoc), as the release builds it when no signing secrets are set. On
+# pull requests and pushes that touch the app or the server it shares, and by hand.
+#
+# Apple silicon only, on macos-15: macos-14 was retired by GitHub on 2026-11-07 (its job was cancelled at once, "The
+# configuration 'macos-14-arm64-us-default' is not supported"), and no Intel build is shipped. The Intel job also
+# failed every time, 35 minutes in, for want of the bundled lazygit the release fetches.
 name: Desktop
 
 "on":
@@ -31,36 +36,61 @@ jobs:
   macos:
     # Only in the Nebula repository, not in forks.
     if: github.repository == 'Flologix/nebula'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-14, arch: arm64 }
-          - { runner: macos-15-intel, arch: x86_64 }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: desktop
+          # The release's cache: the same build, so each warms the other.
+          key: os-desktop-macos
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
+      # The bundle holds the plain `marv` CLI and lazygit (tauri.macos.conf.json), as in kernel-release.yml: keep these
+      # two steps the same as there.
+      - name: Build marv
+        run: |
+          cargo build --release -p marv-cli
+          mkdir -p app/src-tauri/binaries
+          cp target/release/marv app/src-tauri/binaries/marv
+          chmod 755 app/src-tauri/binaries/marv
+          codesign --force --sign - app/src-tauri/binaries/marv
+          app/src-tauri/binaries/marv --version
+      - name: Fetch lazygit
+        env:
+          LAZYGIT_VERSION: "0.66.2"
+          LAZYGIT_SHA256: "fadda59ae7665ba556fcbaa704c7eade6e40d016d3f3b25d6327dd1f3f906a0c"
+        run: |
+          tgz="lazygit_${LAZYGIT_VERSION}_darwin_arm64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/$tgz"
+          echo "$LAZYGIT_SHA256  $RUNNER_TEMP/$tgz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/lazygit" app/src-tauri/binaries
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/lazygit" lazygit LICENSE
+          cp "$RUNNER_TEMP/lazygit/lazygit" app/src-tauri/binaries/lazygit
+          cp "$RUNNER_TEMP/lazygit/LICENSE" app/src-tauri/binaries/lazygit-LICENSE.txt
+          chmod 755 app/src-tauri/binaries/lazygit
+          codesign --force --sign - app/src-tauri/binaries/lazygit
+          app/src-tauri/binaries/lazygit --version
       - name: Build Nebula.app and the .dmg
         working-directory: app
         run: |
-          npm ci
+          npm ci --no-audit --no-fund
           npx tauri build --bundles app,dmg
       - name: Check the bundle
         run: |
           app=target/release/bundle/macos/Nebula.app
-          bin=$(find "$app/Contents/MacOS" -type f -perm -u+x | head -n 1)
-          file "$bin"
-          [ "$(lipo -archs "$bin")" = "${{ matrix.arch }}" ]
+          # The app's own binary by name: Contents/MacOS also holds lazygit.
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          bin="$app/Contents/MacOS/$exe"
+          [ "$(lipo -archs "$bin")" = arm64 ]
+          for tool in "$app/Contents/libexec/marv-os/marv" "$app/Contents/MacOS/lazygit"; do
+            [ -x "$tool" ] || { echo "missing or not executable: $tool"; exit 1; }
+            "$tool" --version
+          done
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
           # Ad hoc signed, so Apple silicon runs it and Gatekeeper offers "Open Anyway" rather than "damaged".
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -78,7 +108,7 @@ jobs:
         run: packaging/desktop/smoke-macos.sh target/release/bundle/macos/Nebula.app
       - uses: actions/upload-artifact@v4
         with:
-          name: marv-desktop-${{ matrix.arch }}-dmg
+          name: marv-desktop-arm64-dmg
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 7

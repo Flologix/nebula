@@ -33,6 +33,9 @@ cargo test --workspace --no-fail-fast
 `scripts/marv-os-check.sh` runs the whole set (add `--quick` to skip the oracle and the desktop page). CI runs the
 same checks on every pull request.
 
+`git config core.hooksPath .githooks` turns on a pre-push hook with the quick part (rustfmt, and the page's types when
+it changed), so a push isn't turned back by CI for formatting alone.
+
 The sandbox guards in `tests/guards/` skip when bubblewrap cannot start a sandbox. Set `MARV_REQUIRE_SANDBOX=1` to make
 that a failure instead, so a green run means they ran.
 
