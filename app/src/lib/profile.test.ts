@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fromPortable, pinnedFirst, readProfile, syncDirection, toPortable } from "./profile.ts";
+import { fromPortable, pinnedFirst, readProfile, syncDirection, toPortable } from "./profile-data.ts";
 
 test("pinned folders travel under the home folder as ~/..., and land in another computer's home", () => {
   assert.equal(toPortable("/home/me/Projects/nebula", "/home/me"), "~/Projects/nebula");
