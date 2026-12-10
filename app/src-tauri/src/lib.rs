@@ -5593,7 +5593,19 @@ async fn update_available(app: AppHandle, desktop: State<'_, Desktop>) -> Result
     }
     let current = app.package_info().version.to_string();
     let now = now_ms() / 1000;
-    let latest = update::latest(desktop.store.data_dir(), update::LATEST_URL, &current, now).await;
+    let data = desktop.store.data_dir();
+    // A check that asks also says this install is in use (`update.rs`), without waiting for the answer.
+    if !update::fresh(data, now) {
+        let os = match std::env::consts::OS {
+            "macos" => "macos",
+            "windows" => "windows",
+            _ => "linux",
+        };
+        let url = update::ping_url(update::PING_URL, &update::install_id(data), &current, os);
+        let version = current.clone();
+        tauri::async_runtime::spawn(async move { update::ping(url, &version).await });
+    }
+    let latest = update::latest(data, update::LATEST_URL, &current, now).await;
     Ok(latest.and_then(|latest| update::newer(&current, &latest)))
 }
 

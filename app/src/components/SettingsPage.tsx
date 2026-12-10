@@ -442,7 +442,7 @@ export function SettingsPage({
             />
             <div>
               <div id="update-check">Tell me when a new version is out</div>
-              <div className="muted small">Once a day Nebula asks GitHub for the latest release. Nothing else is sent.</div>
+              <div className="muted small">Once a day Nebula asks GitHub for the latest release, and tells FlologixAI this install is in use: a random id, the version and your system. Nothing else is sent.</div>
             </div>
           </div>
           <div className="about-actions">

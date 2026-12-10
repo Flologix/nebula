@@ -5,6 +5,10 @@
 //!   redirect (not followed), which names the latest release's tag (`os-v1.0.1`). Prereleases are never "latest", so
 //!   a release candidate isn't offered. No identifier, no usage data: GitHub sees the request and the IP, like anyone
 //!   opening the releases page.
+//! - **The check-in:** with each check that asks (at most once a day), the site is told this install is in use:
+//!   [`PING_URL`] with a random id made once ([`install_id`], `install-id` in the data folder), the version and the
+//!   system. Nothing else, and nothing is waited for: a site that's down changes nothing. It counts the installs in use
+//!   and their versions (downloads alone said neither). Off with the check.
 //! - **Off:** Settings › About, `MARV_NO_UPDATE_CHECK` (any value) or `CI` in the environment, and debug builds (their
 //!   version is the workspace's, not a release's).
 //! - The last answer is kept in the app's data folder (`update-check.json`), so a launch within the day asks nothing.
@@ -18,7 +22,9 @@ use serde::{Deserialize, Serialize};
 /// The latest release's page; its redirect names the tag.
 pub const LATEST_URL: &str = "https://github.com/Flologix/marv-os-releases/releases/latest";
 /// Where the bar's Download button goes: the site picks the right file for the person's system.
-pub const DOWNLOAD_URL: &str = "https://www.flologixai.com/marv-os";
+pub const DOWNLOAD_URL: &str = "https://www.flologixai.com/nebula";
+/// The daily check-in (the site's `worker/nebula-usage.ts`).
+pub const PING_URL: &str = "https://www.flologixai.com/api/nebula/ping";
 /// A day between checks.
 const FRESH_SECS: u64 = 24 * 60 * 60;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -109,6 +115,39 @@ async fn fetch_latest(url: &str, current: &str) -> Option<Version> {
     tag_version(&ask(moved).await?)
 }
 
+/// Whether the kept answer is under a day old: the next [`latest`] asks nothing (and nothing checks in).
+pub fn fresh(data: &Path, now: u64) -> bool {
+    load(data).is_some_and(|c| now.saturating_sub(c.at) < FRESH_SECS)
+}
+
+/// This install's random id (32 hex characters), made the first time and kept in the data folder. One that can't be
+/// kept is made anew each time, which only counts this install twice.
+pub fn install_id(data: &Path) -> String {
+    let path = data.join("install-id");
+    if let Ok(id) = std::fs::read_to_string(&path).map(|s| s.trim().to_string())
+        && id.len() == 32
+        && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return id;
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let _ = std::fs::create_dir_all(data);
+    let _ = std::fs::write(&path, &id);
+    id
+}
+
+/// The check-in's address: the install, this build's version and the system (`macos`, `windows`, `linux`).
+pub fn ping_url(base: &str, install: &str, version: &str, os: &str) -> String {
+    format!("{base}?install={install}&v={version}&os={os}")
+}
+
+/// Sends the check-in; its answer and any failure are ignored.
+pub async fn ping(url: String, current: &str) {
+    if let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).user_agent(format!("Nebula/{current}")).build() {
+        let _ = client.get(url).send().await;
+    }
+}
+
 /// The latest release's version: the kept answer while it's under a day old, else asked again (and kept). A failed
 /// check isn't kept, so the next one asks again.
 pub async fn latest(data: &Path, url: &str, current: &str, now: u64) -> Option<Version> {
@@ -167,6 +206,20 @@ mod tests {
         assert!(!enabled(true, none, true));
         assert!(!enabled(true, |k: &str| (k == "MARV_NO_UPDATE_CHECK").then(|| "1".into()), false));
         assert!(!enabled(true, |k: &str| (k == "CI").then(|| "true".into()), false));
+    }
+
+    #[test]
+    fn an_install_keeps_one_random_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = install_id(dir.path());
+        assert_eq!(id.len(), 32);
+        assert_eq!(install_id(dir.path()), id, "kept");
+        std::fs::write(dir.path().join("install-id"), "not an id").unwrap();
+        assert_ne!(install_id(dir.path()), "not an id");
+        assert_eq!(
+            ping_url(PING_URL, "0123456789abcdef0123456789abcdef", "1.1.5", "macos"),
+            "https://www.flologixai.com/api/nebula/ping?install=0123456789abcdef0123456789abcdef&v=1.1.5&os=macos"
+        );
     }
 
     #[tokio::test]
