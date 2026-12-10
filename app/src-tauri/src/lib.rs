@@ -76,7 +76,12 @@ struct Desktop {
     notices: Mutex<std::collections::HashMap<String, String>>,
     /// The provider in `~/.marv/config.json` when each Marv chat's terminal started with no model of its own: Marv
     /// reads its config only at start, so one set up later (OpenRouter after Ollama) didn't reach it, and nothing said so.
-    started_on: Mutex<std::collections::HashMap<String, Option<String>>>,
+    /// With the count of [`Desktop::picks`] then: only a pick made here after the start shows the card, as the Marv in
+    /// the chat takes its own `/setup` at once ("started on OpenRouter… stays on OpenRouter" over a chat already on
+    /// Ollama, the Mac test, 2026-12-10).
+    started_on: Mutex<std::collections::HashMap<String, (Option<String>, u64)>>,
+    /// How many times the desktop has moved Marv's config to another model (`marv_config::adopt`).
+    picks: std::sync::atomic::AtomicU64,
     /// The permission mode each chat's terminal agent started with: it's in the agent's launch (its arguments,
     /// OpenCode's inline config), so a mode picked while it runs reaches it only when it starts again
     /// (`chat_permissions_changed`).
@@ -687,6 +692,14 @@ fn set_root(desktop: State<'_, Desktop>, path: String) -> Result<AppInfo, String
     save_root(&desktop, check_root(&path)?)
 }
 
+/// Setup's shortcut beside Choose folder: a new `~/Marv` (made if it isn't there) as the first space's folder.
+#[tauri::command]
+fn set_root_new(desktop: State<'_, Desktop>) -> Result<AppInfo, String> {
+    let dir = marv_session::paths::home_dir().join("Marv");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
+    save_root(&desktop, check_root(&dir.to_string_lossy())?)
+}
+
 /// Going into a folder (double-click in the tree): it becomes the top folder.
 #[tauri::command]
 fn enter_folder(desktop: State<'_, Desktop>, rel: String) -> Result<AppInfo, String> {
@@ -1071,7 +1084,24 @@ fn set_default_model(desktop: State<'_, Desktop>, model: String) -> Result<(), S
     if !model.is_empty() && !is_model_id(model) {
         return Err(format!("\"{model}\" isn't a model id."));
     }
-    desktop.store.modify_settings(|settings| settings.model = (!model.is_empty()).then(|| model.to_string()))
+    let was = desktop.store.settings().model;
+    desktop.store.modify_settings(|settings| settings.model = (!model.is_empty()).then(|| model.to_string()))?;
+    // A new pick (the page sends its model at every start too: that isn't one) is Marv's from its next chat.
+    if was.as_deref() != Some(model) && !model.is_empty() {
+        let (api_key, zai_api_key, kimi_api_key) = (desktop.api_key(), desktop.zai_key(), desktop.kimi_key());
+        let choice = marv_config::DesktopChoice {
+            api_key: api_key.as_deref(),
+            zai_api_key: zai_api_key.as_deref(),
+            kimi_api_key: kimi_api_key.as_deref(),
+            ..Default::default()
+        };
+        match marv_config::adopt(&marv_dir(), model, &choice) {
+            Ok(true) => _ = desktop.picks.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            Ok(false) => {}
+            Err(e) => applog::warn("settings", &format!("Marv's config didn't take the new model: {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// Settings' permission mode for new chats; `own` or none: each agent's own settings.
@@ -1339,7 +1369,8 @@ struct HarnessInfo {
     /// Where its program is; None: not installed.
     path: Option<String>,
     version: Option<String>,
-    /// "api_key", "signed_in", "signed_out" or "unknown" (`marv_web::claude_code::login`).
+    /// "api_key", "signed_in", "signed_out" or "unknown" (`marv_web::claude_code::login`); "marv" for Marv, whose
+    /// model is Settings > Model's.
     login: &'static str,
     /// Its chats now: loaded (a process at most each) and asleep.
     loaded: usize,
@@ -1358,6 +1389,28 @@ async fn harnesses(desktop: State<'_, Desktop>) -> Result<Vec<HarnessInfo>, Stri
     let sandbox_available = marv_web::harness_sandbox::available();
     let home = marv_session::paths::home_dir();
     let mut out = Vec::new();
+    // Marv first: the agent Nebula ships, in its own sandbox. It wasn't listed, so a fresh install's Settings named no
+    // agent that could run (the Mac test, 2026-12-10).
+    let marv = marv_web::terminal_agents::marv_program();
+    let version = match &marv {
+        Some(bin) => marv_web::claude_code::version(bin).await,
+        None => None,
+    };
+    let mine: Vec<&background::LiveState> = {
+        let ids: std::collections::HashSet<&str> = chats.iter().filter(|c| c.harness.is_none()).map(|c| c.id.as_str()).collect();
+        states.iter().filter(|s| ids.contains(s.id.as_str())).collect()
+    };
+    out.push(HarnessInfo {
+        id: marv_web::terminal_agents::MARV,
+        name: "Marv",
+        path: marv.map(|b| b.display().to_string()),
+        version,
+        login: "marv",
+        loaded: mine.iter().filter(|s| !s.asleep).count(),
+        asleep: mine.iter().filter(|s| s.asleep).count(),
+        sandbox,
+        sandbox_available,
+    });
     for harness in marv_web::host::Harness::foreign() {
         let id = harness.name().unwrap_or_default();
         let bin = harness.program();
@@ -1437,7 +1490,11 @@ fn terminal_agents() -> Vec<TerminalAgentInfo> {
         .map(|a| TerminalAgentInfo {
             id: a.id,
             name: a.title,
-            installed: a.installed().is_some(),
+            installed: if a.id == marv_web::terminal_agents::MARV {
+                marv_web::terminal_agents::marv_program().is_some()
+            } else {
+                a.installed().is_some()
+            },
             install: a.install,
             winget: a.winget.filter(|_| cfg!(windows)),
             kind: a.kind,
@@ -1744,7 +1801,10 @@ fn chat_provider_changed(app: AppHandle, desktop: State<'_, Desktop>, id: String
     if !app.state::<terminals::Terminals>().running(&format!("chat:{id}")) {
         return None;
     }
-    let started = desktop.started_on.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()?;
+    let (started, picks) = desktop.started_on.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()?;
+    if desktop.picks.load(std::sync::atomic::Ordering::Relaxed) == picks {
+        return None;
+    }
     provider_change_note(started.as_deref(), config_provider().as_deref())
 }
 
@@ -1978,7 +2038,7 @@ fn start_chat_terminal(
             // With no model of its own it runs on the config's provider, read once now (`chat_provider_changed`).
             let mut started_on = desktop.started_on.lock().unwrap_or_else(|e| e.into_inner());
             if spec.team.is_none() || spec.model.is_empty() {
-                started_on.insert(id.to_string(), config_provider());
+                started_on.insert(id.to_string(), (config_provider(), desktop.picks.load(std::sync::atomic::Ordering::Relaxed)));
             } else {
                 started_on.remove(id);
             }
@@ -5026,6 +5086,7 @@ pub fn run() {
                 // The watchdog's stop notices from the last run, told in each chat as it loads.
                 notices: Mutex::new(watchdog::take_notices(&data)),
                 started_on: Mutex::default(),
+                picks: Default::default(),
                 started_mode: Mutex::default(),
                 reports: teams::TeamReports::default(),
                 grant_expiries: Mutex::default(),
@@ -5075,6 +5136,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             set_root,
+            set_root_new,
             root_up,
             enter_folder,
             create_space,

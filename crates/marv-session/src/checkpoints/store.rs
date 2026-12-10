@@ -11,6 +11,8 @@
 //!
 //! Port notes: paths come back from git as UTF-8 (lossy); a path that isn't UTF-8 keeps what `add -A` stored. The
 //! TS tests replaced `snapshot` and `chain` on the instance; here a test sets [`CheckpointStore::fake`].
+//!
+//! Differs from Marv: a chat in the home folder gets none of Marv's own ([`HOME_OFF`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -134,6 +136,18 @@ pub fn checkpoint_message(turn: u32, kind: CheckpointKind, label: &str) -> Strin
 
 /// The line that names a folder a snapshot left out as another repository (#203), one per folder, after the label.
 const NESTED_LINE: &str = "Nested-Repository: ";
+
+/// Why a chat in the home folder (or above it) has no checkpoints. Marv's own git dir would take every file the person
+/// has: seen 2026-12-10 in Nebula's Home chat on macOS, over a minute of `git ls-files` across the home, a 378 MB
+/// shadow repository, red "Operation not permitted" lines for the privacy folders (Library, .Trash), and then a failed
+/// snapshot anyway. Not in Marv, where a home-folder chat met the file limit later and slower.
+pub const HOME_OFF: &str = "checkpoints are off in your home folder, which holds too many files to snapshot: start Marv in a project folder to undo its turns";
+
+/// Whether `top` is the home folder or one of its parents (the disk's root), by real path where it can be found.
+fn covers_home(top: &Path, home: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(home).starts_with(real(top))
+}
 
 /// [`checkpoint_message`] plus a [`NESTED_LINE`] for each of `nested` (escaped: one line each, whatever the name).
 pub fn checkpoint_message_with(turn: u32, kind: CheckpointKind, label: &str, nested: &[String]) -> String {
@@ -470,6 +484,10 @@ impl CheckpointStore {
             index
         } else {
             let index = where_.git_dir.join("marv-index"); // Marv's own: kept, for its stat cache
+            if covers_home(&where_.top, &crate::paths::home_dir()) {
+                *lock(&self.off) = Some(HOME_OFF.to_string());
+                return fail(HOME_OFF, SnapshotFailure::TooLarge);
+            }
             match self.too_large(&where_.top, &index, cancel).await {
                 Ok(found) => nested = found,
                 Err(big) => {
@@ -1148,6 +1166,16 @@ mod tests {
             snap(&sized, 1, CheckpointKind::Before, "").await,
             SnapshotResult::Failed { reason: SnapshotFailure::TooLarge, .. }
         ));
+    }
+
+    #[test]
+    fn the_home_folder_and_its_parents_get_no_checkpoints_of_marvs_own() {
+        let home = Path::new("/no/such/home/me");
+        assert!(covers_home(home, home));
+        assert!(covers_home(Path::new("/no/such/home"), home));
+        assert!(covers_home(Path::new("/"), home));
+        assert!(!covers_home(Path::new("/no/such/home/me/project"), home));
+        assert!(!covers_home(Path::new("/no/such/elsewhere"), home));
     }
 
     // #203: other repositories in the folder are left out, so one with no commit no longer fails every snapshot.

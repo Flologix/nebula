@@ -7,6 +7,7 @@ import { desktop } from "../lib/backend";
 
 /** Windows keys: ctrl+v pastes (as in Windows Terminal), and a picture is pasted with Claude Code's Alt+V. */
 const WINDOWS = navigator.userAgent.includes("Windows");
+const MAC = /Mac OS X|Macintosh/.test(navigator.userAgent);
 
 /**
  * Flexoki's dark colors, for every terminal whatever the page's theme: terminal agents draw for a dark terminal (Marv's
@@ -186,16 +187,20 @@ export function TermView({
       // terminal was asked for a quarter second after its click, the first one two seconds): the DOM renderer's cells
       // made selecting text lag in the desktop's web view. Back to it if the
       // GPU's context is lost or can't be had.
-      try {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => {
-          webgl.dispose();
-          if (wrap.isConnected && el.clientWidth > 0) fit.fit();
-        });
-        term.loadAddon(webgl);
-      } catch {
-        // The DOM renderer, as before.
-      }
+      // Not on a Mac: in its web view the GPU canvas stopped drawing new output (a Marv chat showed "running…" for
+      // minutes after its answer, and an approval stayed up, until the view was scrolled; the Mac test, 2026-12-10).
+      // The DOM renderer there has none of the selection lag WebKitGTK had.
+      if (!MAC)
+        try {
+          const webgl = new WebglAddon();
+          webgl.onContextLoss(() => {
+            webgl.dispose();
+            if (wrap.isConnected && el.clientWidth > 0) fit.fit();
+          });
+          term.loadAddon(webgl);
+        } catch {
+          // The DOM renderer, as before.
+        }
       // Measured again with the renderer that draws it: its cells aren't the DOM renderer's size, and the first fit
       // used those, so the agent drew in fewer columns and rows than the pane holds (and nothing resized it after).
       if (el.clientWidth > 0) fit.fit();

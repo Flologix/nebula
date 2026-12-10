@@ -6,10 +6,14 @@
 //!   until then, and on failure "Couldn't load models: … · type a model ID and press Enter".
 //! - Every space-separated term must appear in the id ([`filter_models`]: "claude sonnet" matches
 //!   "anthropic/claude-sonnet-5.5"). If nothing matches (or the list couldn't load), Enter uses
-//!   what was typed as the model ID.
+//!   what was typed as the model ID, when it can be one ([`could_be_model_id`]).
 //! - [`VISIBLE`] rows, scrolled so the highlighted row stays in view; ids padded to the longest
 //!   shown (max 44); price `$2 / $10`, `free` or `local` dimmed; `no tool support` in warning.
 //! - Footer: `12 of 340 models · prices per million tokens, in / out`.
+//!
+//! Differs from Marv: typed text that can't be a model ID (a command, words with spaces) isn't saved as one. In
+//! Nebula, Escape didn't close the picker, "/help" typed next went into its filter, and Enter saved "/help" as the
+//! model, so no chat could start until `/setup` (the Mac test, 2026-12-10).
 //! - Model ids come from a provider's list: they go through `printable()`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -25,6 +29,14 @@ use super::theme;
 use crate::view::ModelInfo;
 
 pub const VISIBLE: usize = 8;
+
+/// Whether typed text could name a model (`vendor/model`, `llama3:8b`): one word, not a command.
+pub fn could_be_model_id(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('/')
+        && !text.ends_with('/')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | ':' | '@'))
+}
 
 /// Every space-separated term must appear in the id (case-insensitive).
 pub fn filter_models<'a>(models: &'a [ModelInfo], query: &str) -> Vec<&'a ModelInfo> {
@@ -106,7 +118,7 @@ impl ModelPicker {
                 let custom = self.query.trim();
                 return match self.matches().get(self.index) {
                     Some(chosen) => Some(chosen.id.clone()),
-                    None if !custom.is_empty() => Some(custom.to_string()),
+                    None if could_be_model_id(custom) => Some(custom.to_string()),
                     None => None,
                 };
             }
@@ -170,8 +182,10 @@ impl ModelPicker {
             lines.push(Line::from(spans));
         }
         let custom = self.query.trim();
-        if matches!(self.models, Some(Ok(_))) && matches.is_empty() && !custom.is_empty() {
+        if matches!(self.models, Some(Ok(_))) && matches.is_empty() && could_be_model_id(custom) {
             lines.push(Line::styled(format!("No matches. Press Enter to use \"{}\" as the model ID.", printable(custom)), dim));
+        } else if matches.is_empty() && !custom.is_empty() && !could_be_model_id(custom) {
+            lines.push(Line::styled(format!("No matches, and \"{}\" isn't a model ID. Esc closes.", printable(custom)), dim));
         }
         let all = self.list();
         if !all.is_empty() {
@@ -267,6 +281,17 @@ mod tests {
         typed(&mut picker, "acme/brand-new-model");
         assert!(text(&picker).contains("No matches. Press Enter to use \"acme/brand-new-model\" as the model ID."));
         assert_eq!(picker.on_key(key(KeyCode::Enter)), Some("acme/brand-new-model".into()));
+    }
+
+    #[test]
+    fn a_command_or_words_typed_in_the_filter_are_never_a_model() {
+        let mut picker = ModelPicker::new(None);
+        picker.loaded(Ok(openrouter()));
+        typed(&mut picker, "/help");
+        assert!(text(&picker).contains("\"/help\" isn't a model ID"));
+        assert_eq!(picker.on_key(key(KeyCode::Enter)), None);
+        assert!(!could_be_model_id("two words"));
+        assert!(could_be_model_id("qwen3:8b") && could_be_model_id("acme/brand-new-model"));
     }
 
     #[test]

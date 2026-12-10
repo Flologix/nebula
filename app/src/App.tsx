@@ -510,9 +510,10 @@ function Desktop() {
   const ownTree = inGit && (draftTree?.at === folder ? draftTree.on : neighbour);
   // A new chat is its agent's terminal: pick the agent and it starts, here (in a Home chat inside Marv's sandbox, where there is one).
   const atHomeDraft = folder === HOME_FOLDER;
-  // The agent you started last comes first: the one you'd pick again.
+  // Always in the same order (moving the last one used to the front had buttons change places under the pointer);
+  // the agent you started last is marked instead.
   const lastAgent = stored<string | null>("marv-last-agent", null);
-  const installedAgents = agents.filter((a) => a.installed).sort((a, b) => Number(b.id === lastAgent) - Number(a.id === lastAgent));
+  const installedAgents = agents.filter((a) => a.installed);
   // Not here yet but one click away (winget, on Windows).
   const installableAgents = agents.filter((a) => !a.installed && a.winget);
   const agentPick = (
@@ -520,7 +521,7 @@ function Desktop() {
       <span className="agent-start-label">Start a chat with</span>
       <div className="agent-tiles">
         {installedAgents.map((a) => (
-          <button key={a.id} className="agent-tile" onClick={() => void startAgent(a)} title={`${a.name} in this chat's terminal: its own interface, models and prompts`}>
+          <button key={a.id} className={a.id === lastAgent ? "agent-tile last" : "agent-tile"} onClick={() => void startAgent(a)} title={`${a.name} in this chat's terminal: its own interface, models and prompts`}>
             <Icon name="terminal" size={14} />
             <span className="agent-tile-name">{a.name}</span>
           </button>
@@ -541,7 +542,9 @@ function Desktop() {
       {installNote && <p className={`notice ${installNote.tone}`}>{installNote.text}</p>}
       <p className="role-about">
         {!atHomeDraft
-          ? "It runs as in your own terminal, with its own models and settings."
+          ? info.sandbox
+            ? "It runs as in your own terminal, with its own models and settings."
+            : "Marv keeps to this folder and asks before anything outside it. The others run as in your own terminal, with their own settings: Nebula can't sandbox them on this computer, so they can read and change files outside this folder."
           : info.sandbox
             ? "It runs in your home folder inside Marv's sandbox: passwords, keys, logins and Marv's settings stay hidden from it, and it asks before every change."
             : "It runs in your home folder with no sandbox (this PC has none for agents yet): it can read everything you can, and it asks before every change."}
@@ -640,6 +643,7 @@ function Desktop() {
       false,
     );
     chat.startWith(created.id, text);
+    setDraftRole("");
     setChatId(created.id);
     refreshChats();
   }
@@ -669,13 +673,11 @@ function Desktop() {
       keep("marv-home-unsandboxed-ok", true);
     }
     try {
-      const created = await desktop.createChat(
-        folder,
-        agent.name,
-        (folder !== HOME_FOLDER && draftRole) || null,
-        harness,
-        folder !== HOME_FOLDER ? ownTree : false,
-      );
+      const role = (folder !== HOME_FOLDER && draftRole) || null;
+      // Titled by its role too: a coordinator and its workers were all "Marv" in the sidebar.
+      const created = await desktop.createChat(folder, role ? `${agent.name} · ${role}` : agent.name, role, harness, folder !== HOME_FOLDER ? ownTree : false);
+      // The role was this chat's: the next new chat starts without one (it kept the coordinator role).
+      setDraftRole("");
       setChatId(created.id);
       refreshChats();
     } catch (e) {
@@ -724,6 +726,20 @@ function Desktop() {
   const spaceFolder = atHome ? "" : folder;
   const folderName = spaceFolder ? spaceFolder.split("/").pop()! : rootName;
   const newHomeChat = () => (setPlace("folders"), setFolder(HOME_FOLDER), setChatId(null));
+  // Home's question: a Home chat with Marv, and the question typed in once Marv is ready.
+  async function askAtHome(text: string) {
+    try {
+      const created = await desktop.createChat(HOME_FOLDER, "Marv", null, null, false);
+      keep("marv-last-agent", "marv");
+      setPlace("folders");
+      setFolder(HOME_FOLDER);
+      setChatId(created.id);
+      refreshChats();
+      await desktop.chatTerminalType(created.id, text);
+    } catch (e) {
+      void say(String(e));
+    }
+  }
   const crumbs = (
     <>
       <span title={atHome ? info.home : undefined}>{atHome ? "Home" : folder || rootName}</span>
@@ -799,6 +815,7 @@ function Desktop() {
           live={live}
           touched={touched}
           onNewHomeChat={newHomeChat}
+          onAsk={(text) => void askAtHome(text)}
         />
       )}
       {place === "teams" && (

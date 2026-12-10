@@ -5,7 +5,7 @@ import { harnessTitle } from "../lib/harness";
 import { type AgentRow, type AppInfo, type ChatRecord, type Entry, type LiveChat, desktop } from "../lib/backend";
 import { forget } from "../lib/chat";
 import { forgetTerm } from "./TermView";
-import { folderOrder, splitArchived } from "../lib/chatlist";
+import { type ListedChat, folderOrder, splitArchived } from "../lib/chatlist";
 import { PROFILE_EVENT, pinnedFolders, pinnedFirst, setFolderPinned } from "../lib/profile";
 import { HOME_FOLDER, chatTone, goneFolderChats, groupChats, isHomeChat, relUnder } from "../lib/places";
 import { splitByTeam, teamHeader } from "../lib/teams";
@@ -254,9 +254,14 @@ export function Sidebar({
     onChatsChanged();
   }
 
+  // While the pointer is over the sidebar, chats are ordered by what was live and touched as it came in: ordered by
+  // the activity of the moment, rows moved under the cursor and clicks opened the wrong chat (the Mac test,
+  // 2026-12-10). A chat started meanwhile still shows.
+  const [held, setHeld] = useState<{ live: LiveChat[]; touched: Record<string, number> } | null>(null);
+  const steady = <C extends ListedChat>(list: C[]) => folderOrder(list, held?.live ?? live, held?.touched ?? touched);
   const groups = groupChats(chats, root, rootName, folder);
   const homeSplit = splitArchived(chats.filter((c) => isHomeChat(c, home)));
-  const homeChats = folderOrder(homeSplit.shown, live, touched);
+  const homeChats = steady(homeSplit.shown);
   const states = new Map(live.map((l) => [l.id, l]));
   const guestRel = (g: AgentRow) => relUnder(g.folder, root) ?? "";
   const chatsIn = new Map(groups.map((g) => [g.rel, g.chats]));
@@ -410,7 +415,7 @@ export function Sidebar({
       );
     }
     const { shown, archived } = splitArchived(split.rest);
-    out.push(...folderOrder(shown, live, touched).map((chat) => chatRow(chat, rel, false)));
+    out.push(...steady(shown).map((chat) => chatRow(chat, rel, false)));
     out.push(...goneFolderChats(groups, rel, children[rel]).map((chat) => chatRow(chat, rel, false, true)));
     for (const g of guests.filter((g) => guestRel(g) === rel)) {
       out.push(
@@ -538,7 +543,7 @@ export function Sidebar({
   }
 
   return (
-    <aside className="side">
+    <aside className="side" onMouseEnter={() => setHeld({ live, touched })} onMouseLeave={() => setHeld(null)}>
       <div className="side-head">
         <SpaceMenu info={info} onInfo={onInfo} />
         <button className="icon-btn" aria-label="Go to a chat" title={`Go to a chat (${MAC ? "⌘K" : "ctrl+K"})`} onClick={onSearch}>

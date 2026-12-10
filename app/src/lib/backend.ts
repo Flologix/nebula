@@ -498,7 +498,7 @@ export interface HarnessInfo {
   name: string;
   path: string | null;
   version: string | null;
-  login: "api_key" | "signed_in" | "signed_out" | "unknown";
+  login: "api_key" | "signed_in" | "signed_out" | "unknown" | "marv";
   loaded: number;
   asleep: number;
   /** Phase 4: its chats run inside Marv's outer sandbox (your setting), and whether that sandbox can run here. */
@@ -694,6 +694,7 @@ function named<A extends { id: string; name: string }>(agents: A[]): A[] {
 export const desktop = {
   info: () => invoke<AppInfo>("app_info"),
   setRoot: (path: string) => invoke<AppInfo>("set_root", { path }),
+  setRootNew: () => invoke<AppInfo>("set_root_new"),
   rootUp: () => invoke<AppInfo>("root_up"),
   /** Go into a folder: it becomes the tree's top folder. */
   enterFolder: (rel: string) => invoke<AppInfo>("enter_folder", { rel }),

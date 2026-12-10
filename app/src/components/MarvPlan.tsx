@@ -115,7 +115,7 @@ export function MarvPlanSignIn({ onSignedIn, onCancel }: { onSignedIn: (status: 
       {!sent && (
         <label className="sign-in-updates small">
           <input type="checkbox" checked={updates} onChange={(e) => setUpdates(e.target.checked)} />
-          Email me about Marv updates (now and then; unsubscribe any time)
+          Email me about Nebula updates (now and then; unsubscribe any time)
         </label>
       )}
       {error && <p className="notice error">{error}</p>}

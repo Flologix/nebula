@@ -896,11 +896,18 @@ pub fn marv_session_record(events: &Path) -> PathBuf {
     events.with_extension("marv-session")
 }
 
+/// The `marv` this Nebula ships, when it's there (not in a build of this repository).
+fn bundled_marv() -> Option<PathBuf> {
+    std::env::current_exe().ok().as_deref().and_then(marv_session::helper_modes::bundled_helper)
+}
+
 /// Marv's program for a chat: the `marv` this Nebula ships (beside the desktop, the same version, which takes the
-/// chat's mesh name), else the person's own.
-fn marv_program() -> Option<PathBuf> {
+/// chat's mesh name), else the person's own. Nebula offers Marv whenever this finds one: the new-chat picker went by
+/// the PATH alone, so a fresh install offered no Marv until a separate one was installed, and then started this one
+/// anyway (the Mac test, 2026-12-10).
+pub fn marv_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
-    let bundled = exe.as_deref().and_then(marv_session::helper_modes::bundled_helper);
+    let bundled = bundled_marv();
     // A build of this repository (cargo): the `marv` built beside it, the same version (an older one on the PATH may
     // not take `--role`: "unexpected argument '--role' found").
     let beside =
@@ -1003,6 +1010,11 @@ pub fn command(
         // Seen idle once its terminal is quiet: the welcome's waving martian kept it "working", so a team member's
         // first task and mail, typed in once it's idle, never went in.
         env.push(("MARV_STILL".into(), "1".into()));
+        // The `marv` Nebula ships is updated with Nebula: its own notice ("Marv 0.18.0 is out (you have 0.16.5)")
+        // compared it with the TypeScript Marv's releases, and `marv update` can't replace a file inside the app.
+        if bundled_marv().is_some_and(|b| b == bin) {
+            env.push(("MARV_NO_UPDATE_CHECK".into(), "1".into()));
+        }
         // A team member works unattended with the team's step limit and model (Marv's own default stopped it at 25
         // steps to ask "Keep going?", with nobody at its terminal).
         if spec.team.is_some() {
@@ -1030,6 +1042,7 @@ pub fn command(
                                 | "MARV_MAX_STEPS"
                                 | "MARV_MODEL"
                                 | "MARV_STILL"
+                                | "MARV_NO_UPDATE_CHECK"
                         )
                 })
                 .collect(),

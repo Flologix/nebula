@@ -58,16 +58,44 @@ jobs:
           done
           echo "Kernel CI still hasn't finished on $GITHUB_SHA"; exit 1
 
-  # The unsigned Apple-silicon .dmg. The only GitHub-hosted job, so it's lean:
+  # The Apple-silicon .dmg. The only GitHub-hosted job, so it's lean:
   # one runner, no Intel, cargo and npm cached. The release job below needs it and attaches what it uploads, so
   # publishing happens in the release job below.
+  #
+  # Signed with a Developer ID and notarized when the repository has these secrets, else signed ad hoc as before
+  # (Gatekeeper then refuses a download: "Nebula is damaged and can't be opened"):
+  # - APPLE_CERTIFICATE: the "Developer ID Application" certificate with its private key, exported as a .p12, base64
+  #   (`base64 -i cert.p12 | pbcopy`); APPLE_CERTIFICATE_PASSWORD: the .p12's password.
+  # - APPLE_SIGNING_IDENTITY: the certificate's name, "Developer ID Application: <Name> (<TEAMID>)".
+  # - APPLE_ID, APPLE_PASSWORD (an app-specific password from account.apple.com), APPLE_TEAM_ID: for notarytool.
   build-macos:
     needs: gate
     # macos-14 was retired by GitHub on 2026-11-07.
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 75
+    env:
+      SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      NOTARIZED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
       - uses: actions/checkout@v4
+      # A keychain of the run's own holding the Developer ID, for codesign below and for Tauri's own signing.
+      - name: Signing keychain
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          pass=$(openssl rand -hex 16)
+          echo "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$keychain"
       - name: Version
         id: version
         env:
@@ -87,16 +115,23 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       # The plain `marv` CLI goes in the bundle at Contents/libexec/marv-os/marv (tauri.macos.conf.json): Marv chats
-      # and the sandboxed helpers look for it there (marv_sandbox::helper_exe::BUNDLED_HELPER). Signed ad hoc here,
-      # before the bundle: Tauri doesn't sign `bundle.macOS.files`, and the app's own signature then seals this file's
-      # hash, so `codesign --verify --deep --strict` below and the .dmg (made in the same step) both see it signed.
+      # and the sandboxed helpers look for it there (marv_sandbox::helper_exe::BUNDLED_HELPER). Signed here, before
+      # the bundle: Tauri doesn't sign `bundle.macOS.files`, and the app's own signature then seals this file's hash,
+      # so `codesign --verify --deep --strict` below and the .dmg (made in the same step) both see it signed. With a
+      # Developer ID, in the hardened runtime and timestamped, as notarization requires of every executable inside.
       - name: Build marv
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           cargo build --release -p marv-cli
           mkdir -p app/src-tauri/binaries
           cp target/release/marv app/src-tauri/binaries/marv
           chmod 755 app/src-tauri/binaries/marv
-          codesign --force --sign - app/src-tauri/binaries/marv
+          if [ "$SIGNED" = true ]; then
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" app/src-tauri/binaries/marv
+          else
+            codesign --force --sign - app/src-tauri/binaries/marv
+          fi
           app/src-tauri/binaries/marv --version
       # The Git tab runs lazygit: the .app brings its own (MIT) in Contents/MacOS, beside the desktop, for people who
       # haven't installed it. Pinned and checked: a new version is a change here, its hash from the release's
@@ -105,6 +140,7 @@ jobs:
         env:
           LAZYGIT_VERSION: "0.66.2"
           LAZYGIT_SHA256: "fadda59ae7665ba556fcbaa704c7eade6e40d016d3f3b25d6327dd1f3f906a0c"
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           tgz="lazygit_${LAZYGIT_VERSION}_darwin_arm64.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/jesseduffield/lazygit/releases/download/v${LAZYGIT_VERSION}/$tgz"
@@ -114,17 +150,48 @@ jobs:
           cp "$RUNNER_TEMP/lazygit/lazygit" app/src-tauri/binaries/lazygit
           cp "$RUNNER_TEMP/lazygit/LICENSE" app/src-tauri/binaries/lazygit-LICENSE.txt
           chmod 755 app/src-tauri/binaries/lazygit
-          codesign --force --sign - app/src-tauri/binaries/lazygit
+          if [ "$SIGNED" = true ]; then
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" app/src-tauri/binaries/lazygit
+          else
+            codesign --force --sign - app/src-tauri/binaries/lazygit
+          fi
           app/src-tauri/binaries/lazygit --version
-      # Unsigned: the config's ad hoc identity, no Developer ID (people open it once through System Settings,
-      # Privacy & Security, Open Anyway).
+      # Without the secrets, the config's ad hoc identity (people open it once through System Settings, Privacy &
+      # Security, Open Anyway). With them, Tauri signs the app with the Developer ID and, with the Apple ID too,
+      # notarizes it and staples the ticket. The Apple ID's variables are set only then: Tauri notarizes whenever
+      # they exist, empty or not.
       - name: Build the desktop (.app, .dmg)
         working-directory: app
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NOTARY_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARY_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           npm ci --no-audit --no-fund
+          if [ "$SIGNED" = true ]; then export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"; fi
+          if [ "$NOTARIZED" = true ]; then
+            export APPLE_ID="$NOTARY_ID" APPLE_PASSWORD="$NOTARY_PASSWORD" APPLE_TEAM_ID="$NOTARY_TEAM"
+          fi
           npx tauri build --bundles app,dmg --config "{\"version\":\"$VERSION\"}"
+      # The .dmg itself, signed, notarized and stapled too: Gatekeeper checks the disk image a browser downloaded
+      # before the app inside it.
+      - name: Notarize the .dmg
+        if: env.SIGNED == 'true' && env.NOTARIZED == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          dmg=$(ls target/release/bundle/dmg/*.dmg)
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          spctl --assess --type execute --verbose=2 target/release/bundle/macos/Nebula.app
       - name: Smoke test
         run: |
           app=target/release/bundle/macos/Nebula.app

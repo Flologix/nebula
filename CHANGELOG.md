@@ -6,6 +6,13 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ## [Unreleased]
 
+### Fixed
+
+- Marv desktop: **A first run that works without an account** (from a Mac walkthrough of 1.1.4). Setup asks for a free account once; skipped, the Marv subscription and Apps say they need one instead of showing the form again, and the subscription is labelled paid and listed after OpenRouter and Ollama. Back, Skip and Continue sit in the same place on every step, the step dots go back, Ollama's card links its download, and the folder step offers Create ~/Marv for me.
+- Marv desktop: **Marv on a fresh install.** The new chat screen offered the bundled Marv only once another `marv` was on the PATH; Settings › Agents lists it. Its update notice (which compared it with the separate Marv's releases) and its splash screen are off inside Nebula. A model picked in setup or Settings › Model is written to Marv's config for its next chat, and the "stays on OpenRouter" card shows only after a pick made in Nebula.
+- Marv desktop: **Home's "Ask Marv anything" is a text box** that starts a Marv chat with the question. The sidebar keeps its order while the pointer is over it, the new chat screen keeps its agents in a fixed order (and says on a Mac that agents other than Marv aren't sandboxed), a role titles its chat and doesn't carry over to the next, macOS terminals draw with the DOM renderer (the GPU one stopped drawing new output there), and Settings' Model link scrolls.
+- Marv: **No checkpoints of Marv's own in the home folder.** A home-folder chat snapshotted every file in it before its first command (a minute, a 378 MB shadow repository, and "Operation not permitted" for macOS's private folders). **/model's filter is never saved as the model** unless it could be a model id.
+
 ### Added
 
 - Marv desktop: **What signing in keeps for you.** Under Settings › Account, a signed-in Nebula can sync your settings across computers (theme, pinned projects, when idle chats archive; on unless you turn it off) and keep Output in your account (off until you turn it on): each finished day's numbers and project names, never paths, prompts or code, so Output still compares months after the agents delete their chats. The same page lists the days kept by project and deletes one project's or all of them; deleting the account deletes them too, and the account's export includes them.

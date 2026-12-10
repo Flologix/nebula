@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { type Away, type ChatRecord, type LiveChat } from "../lib/backend";
 import { harnessTitle } from "../lib/harness";
 import { ago } from "../lib/format";
@@ -26,6 +27,7 @@ export function Home({
   live,
   touched,
   onNewHomeChat,
+  onAsk,
 }: {
   needs: Need[];
   running: number;
@@ -44,7 +46,10 @@ export function Home({
   touched: Record<string, number>;
   /** A new Home chat (its draft, in Folders). */
   onNewHomeChat: () => void;
+  /** A new Home chat with Marv, asked this. */
+  onAsk: (text: string) => void;
 }) {
+  const [question, setQuestion] = useState("");
   const summary = [`${running} running`, `${needs.length} need${needs.length === 1 ? "s" : ""} you`];
   if (todayUsd !== null) summary.push(`today $${todayUsd.toFixed(2)}${capUsd !== null ? ` of $${capUsd.toFixed(2)}` : ""}`);
   const folderOf = (c: ChatRecord) => c.folder.split(/[\\/]/).filter(Boolean).pop() ?? c.folder;
@@ -75,10 +80,29 @@ export function Home({
           <span className="place-meta">{summary.join(" · ")}</span>
         </div>
         <section className="home-ask">
-          <button className="home-ask-box" onClick={onNewHomeChat} title="A chat in your home folder: anything on this computer">
-            <span className="muted">Ask Marv anything on this computer…</span>
-            <span className="btn primary">New chat</span>
-          </button>
+          {/* A real field: the row was one button, and what the Mac test typed into it was lost (2026-12-10). */}
+          <form
+            className="home-ask-box"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const text = question.trim();
+              if (!text) return onNewHomeChat();
+              setQuestion("");
+              onAsk(text);
+            }}
+          >
+            <input
+              className="home-ask-input"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Ask Marv anything on this computer…"
+              aria-label="Ask Marv anything on this computer"
+              title="A chat with Marv in your home folder: anything on this computer"
+            />
+            <button type="submit" className="btn primary">
+              {question.trim() ? "Ask" : "New chat"}
+            </button>
+          </form>
           {home.recent.length > 0 && <div className="home-recent">{home.recent.slice(0, 5).map((c) => row(c, ""))}</div>}
         </section>
         {liveNow.length > 0 && (

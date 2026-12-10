@@ -4,7 +4,6 @@ import { type AppInfo, type AppStatus, type LocalModel, desktop } from "../lib/b
 import { Gallery } from "./Gallery";
 import { NebulaMark } from "./NebulaMark";
 import { MarvPlanSignIn } from "./MarvPlan";
-import { AccountGate } from "./AccountGate";
 import { LINUX } from "../lib/platform";
 import { SKIPPED_KEY, brainSkipped } from "../lib/setup";
 import { PRICING_URL, type PlanStatus, planName } from "../lib/plan";
@@ -12,7 +11,7 @@ import { PRICING_URL, type PlanStatus, planName } from "../lib/plan";
 const SUGGESTED = ["gemma4:12b", "qwen3:14b"];
 
 /**
- * First run, three steps: how Marv thinks (the Marv plan, OpenRouter in the cloud, Ollama on this machine, or a plan
+ * First run, four steps, each with Back: a free account (asked here only), how Marv thinks (the Marv plan, OpenRouter in the cloud, Ollama on this machine, or a plan
  * you already pay for when this build offers it: the Z.ai GLM Coding Plan, Kimi Code, Sign in with ChatGPT), the first space's
  * folder, and the apps to connect (skippable). Each step shows only while it's needed.
  */
@@ -38,7 +37,7 @@ export function Onboarding({
     } catch {}
     setSkipped(true);
   };
-  const step = again
+  const derived: Step = again
     ? "brain"
     : !info.signedIn && !info.accountAsked
       ? "account"
@@ -47,6 +46,19 @@ export function Onboarding({
         : !info.root
           ? "folder"
           : "apps";
+  // A step the person went back to (Back, or a dot): shown until they go on, or until a step is finished (a provider
+  // chosen, a folder picked), which moves on by itself as before. Each step can be seen again, done or not.
+  const progress = `${info.signedIn}|${info.accountAsked}|${info.ready}|${info.root}`;
+  const [back, setBack] = useState<{ step: Step; at: string } | null>(null);
+  const shown = back?.at === progress ? back.step : null;
+  const setShown = (step: Step | null) => setBack(step && { step, at: progress });
+  const step = again ? "brain" : (shown ?? derived);
+  const at = STEPS.indexOf(step);
+  const reached = STEPS.indexOf(derived);
+  const forward = () => {
+    const next = STEPS[at + 1];
+    setShown(next && STEPS.indexOf(next) < reached ? next : null);
+  };
   const [installed, setInstalled] = useState<AppStatus[]>([]);
   const refresh = () => desktop.appsStatus().then(setInstalled, () => {});
 
@@ -54,22 +66,62 @@ export function Onboarding({
     if (step === "apps") void refresh();
   }, [step]);
 
+  // The way on, the same place and look on every step: Back on the left, Skip or Continue on the right.
+  const nav = (next: ReactNode) =>
+    !again && (
+      <div className="setup-nav">
+        {at > 0 ? (
+          <button className="btn" onClick={() => setShown(STEPS[at - 1])}>
+            Back
+          </button>
+        ) : (
+          <span />
+        )}
+        {next}
+      </div>
+    );
+
   return (
     <div className="onboarding">
-      <div className={`card${step === "apps" ? " wide" : ""}`}>
+      <div className="card">
         <NebulaMark size={56} />
         <div className="brand">
           <img className="flai" src="/flai.png" alt="FloLogix AI" /> nebula
           {!again && (
             <span className="steps">
-              {["account", "brain", "folder", "apps"].map((s) => (
-                <i key={s} className={s === step ? "on" : ""} />
+              {STEPS.map((s, i) => (
+                <button
+                  key={s}
+                  className={s === step ? "on" : ""}
+                  disabled={i > reached}
+                  aria-label={`Step ${i + 1}: ${STEP_NAMES[s]}`}
+                  title={STEP_NAMES[s]}
+                  onClick={() => setShown(i === reached ? null : s)}
+                />
               ))}
             </span>
           )}
         </div>
-        {step === "account" && <Account onInfo={onInfo} onFinish={onFinish} />}
-        {step === "brain" && <Brain info={info} onInfo={onInfo} onModel={onModel} onSkip={again ? undefined : skipBrain} />}
+        {step === "account" && <Account info={info} onInfo={onInfo} onFinish={onFinish} nav={nav} onContinue={forward} />}
+        {step === "brain" && (
+          <Brain
+            info={info}
+            onInfo={onInfo}
+            onModel={onModel}
+            onSignIn={again ? undefined : () => setShown("account")}
+            nav={nav(
+              info.ready ? (
+                <button className="btn primary" onClick={forward}>
+                  Continue
+                </button>
+              ) : (
+                <button className="btn" title="Claude Code and Codex use their own logins. Marv's own chats need a provider: add one later from Settings." onClick={() => (skipBrain(), forward())}>
+                  Skip for now
+                </button>
+              ),
+            )}
+          />
+        )}
         {again && (
           <div>
             <button className="btn" onClick={onFinish}>
@@ -77,19 +129,42 @@ export function Onboarding({
             </button>
           </div>
         )}
-        {step === "folder" && <Folder onInfo={onInfo} />}
+        {step === "folder" && (
+          <Folder
+            info={info}
+            onInfo={onInfo}
+            nav={nav(
+              info.root ? (
+                <button className="btn primary" onClick={forward}>
+                  Continue
+                </button>
+              ) : (
+                <span />
+              ),
+            )}
+          />
+        )}
         {step === "apps" && (
           <>
             <h1>Connect your apps</h1>
             <p>Sign Marv in to the tools you work in: your mail and calendar, Slack, Notion, GitHub. Each opens its own sign-in page in your browser. Add more later from Apps.</p>
-            <AccountGate info={info} onInfo={onInfo} feature="Apps" pitch="Sign Marv in to your mail, calendar, Slack, Notion and GitHub, for every chat to use.">
+            {info.signedIn ? (
               <Gallery mine={installed} onConnected={() => void refresh()} />
-            </AccountGate>
-            <div>
+            ) : (
+              // Asked once, at the first step: no third sign-up form here, only what it would take.
+              <p>
+                Apps need a free account.{" "}
+                <button className="link" onClick={() => setShown("account")}>
+                  Sign in now
+                </button>
+                , or later from Settings › Account.
+              </p>
+            )}
+            {nav(
               <button className="btn primary" onClick={onFinish}>
-                {installed.length ? "Done" : "Skip for now"}
-              </button>
-            </div>
+                {installed.length ? "Done" : info.signedIn ? "Skip for now" : "Finish"}
+              </button>,
+            )}
           </>
         )}
       </div>
@@ -97,9 +172,26 @@ export function Onboarding({
   );
 }
 
-/** First run: sign in to a free Marv account (Google, GitHub or an emailed code), or skip it. Shown once; someone
- * already set up before accounts existed sees only this step. */
-function Account({ onInfo, onFinish }: { onInfo: (info: AppInfo) => void; onFinish: () => void }) {
+type Step = "account" | "brain" | "folder" | "apps";
+const STEPS: Step[] = ["account", "brain", "folder", "apps"];
+const STEP_NAMES: Record<Step, string> = { account: "Account", brain: "Model", folder: "Folder", apps: "Apps" };
+
+/** First run: sign in to a free account (Google, GitHub or an emailed code), or skip it. Asked here only: after a
+ * skip, the later steps say what needs an account instead of showing the form again. Someone already set up before
+ * accounts existed sees only this step. */
+function Account({
+  info,
+  onInfo,
+  onFinish,
+  nav,
+  onContinue,
+}: {
+  info: AppInfo;
+  onInfo: (info: AppInfo) => void;
+  onFinish: () => void;
+  nav: (next: ReactNode) => ReactNode;
+  onContinue: () => void;
+}) {
   const [error, setError] = useState<string | null>(null);
   const done = () =>
     desktop.accountStepDone().then(
@@ -111,15 +203,21 @@ function Account({ onInfo, onFinish }: { onInfo: (info: AppInfo) => void; onFini
     );
   return (
     <>
-      <h1>Sign in to Marv</h1>
-      <p>A free account keeps your plan with you on every computer, and lets you upgrade later. Marv works the same without one.</p>
-      <MarvPlanSignIn onSignedIn={() => void done()} />
+      <h1>Sign in to Nebula</h1>
+      <p>A free account keeps your settings on every computer and turns on Teams and Apps. No card, nothing to pay. Chats work the same without one.</p>
+      {info.signedIn ? <p className="setup-needs">You're signed in.</p> : <MarvPlanSignIn onSignedIn={() => void done()} />}
       {error && <p className="notice error">{error}</p>}
-      <div>
-        <button className="btn plain-quiet" onClick={() => void done()}>
-          Skip for now
-        </button>
-      </div>
+      {nav(
+        info.signedIn || info.accountAsked ? (
+          <button className="btn primary" onClick={onContinue}>
+            Continue
+          </button>
+        ) : (
+          <button className="btn" onClick={() => void done()}>
+            Skip for now
+          </button>
+        ),
+      )}
     </>
   );
 }
@@ -176,13 +274,16 @@ function Brain({
   info,
   onInfo,
   onModel,
-  onSkip,
+  onSignIn,
+  nav,
 }: {
   info: AppInfo;
   onInfo: (info: AppInfo) => void;
   onModel: (model: string) => void;
-  /** First run only: go on without a provider (Claude Code and Codex bring their own). */
-  onSkip?: () => void;
+  /** First run only: back to the account step, for the Marv plan. */
+  onSignIn?: () => void;
+  /** First run only: Back, and Skip or Continue. */
+  nav?: ReactNode;
 }) {
   const [local, setLocal] = useState<LocalModel[] | null>(null);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
@@ -242,12 +343,14 @@ function Brain({
   const plans = info.offerZai || info.offerKimi || info.offerChatgpt;
   const open: ChoiceId | null = picked !== undefined ? picked : plan?.hasModels ? "marv" : usable.length ? "ollama" : "openrouter";
   const setOpen = (id: ChoiceId | null) => setPicked(id);
+  // Signed out, the paid plan goes last: the ways that work with no account come first.
+  const marvPlan = <MarvPlanChoice info={info} onInfo={onInfo} onModel={onModel} open={open} onOpen={setOpen} known={plan} onSignIn={onSignIn} />;
   return (
     <>
       <h1>How should Marv think?</h1>
       <p>Pick where its model runs. You can switch any time from the model menu or Settings.</p>
       <div className="choices">
-        <MarvPlanChoice onInfo={onInfo} onModel={onModel} open={open} onOpen={setOpen} known={plan} />
+        {info.signedIn && marvPlan}
         <Choice id="openrouter" title="OpenRouter" line="Your own key: hundreds of models, pay per use. Fast on any computer." open={open === "openrouter"} onOpen={setOpen}>
           <input
             className="mono"
@@ -288,9 +391,14 @@ function Brain({
                   <pre className="code">sudo systemctl enable --now ollama</pre>
                 </>
               ) : (
-                <span className="help warn">Ollama isn't running. Install it from ollama.com, then start it.</span>
+                <span className="help warn">Ollama isn't running. Install it, then open the Ollama app (it runs in the menu bar), and check again.</span>
               )}
               <div className="choice-actions">
+                {!LINUX && (
+                  <button className="btn primary" onClick={() => void desktop.openUrl("https://ollama.com/download")}>
+                    Get Ollama ↗
+                  </button>
+                )}
                 <button className="btn" onClick={() => void check()}>
                   Check again
                 </button>
@@ -318,16 +426,11 @@ function Brain({
             </>
           )}
         </Choice>
+        {!info.signedIn && marvPlan}
       </div>
       {plans && <Plans info={info} onInfo={onInfo} onModel={onModel} onError={setError} open={open} onOpen={setOpen} />}
       {error && <p className="error">{error}</p>}
-      {onSkip && (
-        <div>
-          <button className="btn plain-quiet" title="Claude Code and Codex use their own logins. Marv's own chats need a provider: add one later from Settings." onClick={onSkip}>
-            Skip for now
-          </button>
-        </div>
-      )}
+      {nav}
     </>
   );
 }
@@ -335,12 +438,17 @@ function Brain({
 /** The Marv plan: Pro + models brings an OpenRouter key with a monthly allowance (saved where an OpenRouter key lives,
  * never over the person's own); Founding Member has no models. */
 function MarvPlanChoice({
+  info,
   onInfo,
   onModel,
   open,
   onOpen,
   known,
+  onSignIn,
 }: {
+  info: AppInfo;
+  /** Back to the account step (first run only). */
+  onSignIn?: () => void;
   onInfo: (info: AppInfo) => void;
   onModel: (model: string) => void;
   open: ChoiceId | null;
@@ -387,13 +495,30 @@ function MarvPlanChoice({
     <Choice
       id="marv"
       title="Marv plan"
-      tag="No key needed"
-      line="Pro + models: DeepSeek V4.1 Flash and other fast coding models included, nothing to set up. The easiest way to start."
-      state={status ? planName(status.plan) : undefined}
+      tag="Paid plan · no key needed"
+      line="Pro + models: DeepSeek V4.1 Flash and other fast coding models included, nothing to set up."
+      state={status ? planName(status.plan) : !info.signedIn ? "Needs an account" : undefined}
       open={open === "marv"}
       onOpen={onOpen}
     >
-      {!status ? (
+      {!status && !info.signedIn ? (
+        // Asked once, at the first step: no second sign-in form here.
+        <span className="help">
+          A paid plan, on your account.{" "}
+          {onSignIn ? (
+            <button className="link" onClick={onSignIn}>
+              Sign in first
+            </button>
+          ) : (
+            "Sign in from Settings › Account first"
+          )}
+          , or{" "}
+          <button className="link" onClick={() => void desktop.openUrl(PRICING_URL)}>
+            see plans ↗
+          </button>
+          .
+        </span>
+      ) : !status ? (
         <>
           <span className="help">Sign in with the email you subscribed with.</span>
           <MarvPlanSignIn onSignedIn={(s) => void use(s)} />
@@ -577,7 +702,7 @@ function Plans({
   );
 }
 
-function Folder({ onInfo }: { onInfo: (info: AppInfo) => void }) {
+function Folder({ info, onInfo, nav }: { info: AppInfo; onInfo: (info: AppInfo) => void; nav: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   async function choose() {
     setError(null);
@@ -589,22 +714,38 @@ function Folder({ onInfo }: { onInfo: (info: AppInfo) => void }) {
       setError(String(e));
     }
   }
+  // The hint said "a new ~/Marv" with no way to make one here.
+  async function makeNew() {
+    setError(null);
+    try {
+      onInfo(await desktop.setRootNew());
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   return (
     <>
       <h1>Choose a folder</h1>
       <p>
-        Your first space: Marv can read and change everything in this folder, and asks before anything outside it. Make more spaces later
-        (a project, your work inbox…) with the + at the top.
+        Your first space: Marv can read and change everything in this folder, and asks before anything outside it. Other agents, like Claude
+        Code, follow their own settings. Make more spaces later (a project, your work inbox…) with the + at the top.
       </p>
-      <p className="faint mono" style={{ fontSize: 12 }}>
-        e.g. ~/Projects or a new ~/Marv. Not your home folder itself.
-      </p>
-      <div>
-        <button className="btn primary" onClick={() => void choose()}>
+      {info.root && (
+        <p className="faint mono" style={{ fontSize: 12 }}>
+          Now: {info.root}
+        </p>
+      )}
+      <div className="choice-actions">
+        <button className="btn primary" onClick={() => void makeNew()} title="Makes the folder Marv in your home folder, if it isn't there">
+          Create ~/Marv for me
+        </button>
+        <button className="btn" onClick={() => void choose()}>
           Choose folder…
         </button>
       </div>
+      <p className="faint small">Or a folder you have, like ~/Projects. Not your home folder itself.</p>
       {error && <p className="error">{error}</p>}
+      {nav}
     </>
   );
 }

@@ -1,7 +1,8 @@
 // The Marv plan (Founding Member, Pro + models) as the page shows it: the words for each state, kept here so they can
 // be tested without a window. The server's words reach the page as plain text only (React escapes them).
 
-export const PRICING_URL = "https://www.flologixai.com/marv-os/pricing";
+// Nebula's page until plans launch: its /nebula/pricing page is still parked.
+export const PRICING_URL = "https://www.flologixai.com/nebula";
 
 export interface PlanAllowance {
   limitUsd: number;

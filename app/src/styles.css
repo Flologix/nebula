@@ -1971,15 +1971,46 @@ img.flai {
   margin-left: auto;
 }
 
-.steps i {
+.steps button {
   width: 18px;
   height: 3px;
+  padding: 0;
+  border: none;
   border-radius: 2px;
-  background: var(--ui-2);
+  background: var(--tx-3);
+  cursor: pointer;
+  /* A bigger target than the dot. */
+  outline-offset: 4px;
+  box-shadow: 0 0 0 6px transparent;
 }
 
-.steps i.on {
+.steps button:disabled {
+  background: var(--ui-2);
+  cursor: default;
+}
+
+.steps button.on {
   background: var(--tx);
+}
+
+/* Setup's way on: Back left, Skip or Continue right, kept in view at the bottom of every step. */
+.setup-nav {
+  position: sticky;
+  bottom: -24px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 -4px -24px;
+  padding: 12px 4px 24px;
+  background: var(--paper);
+  border-top: 1px solid var(--ui-2);
+}
+
+.setup-needs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .brand {
@@ -4739,8 +4770,18 @@ button.space {
   border-color: var(--ui-3, var(--tx-3));
 }
 
-.home-ask-box .muted {
+.home-ask-input {
   flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: var(--tx);
+  font: inherit;
+  outline: none;
+}
+
+.home-ask-box:focus-within {
+  border-color: var(--tx-3);
 }
 
 .home-recent {
@@ -5313,6 +5354,10 @@ button.space {
 .agent-tile:hover {
   border-color: var(--tx-3);
   background: var(--bg-2);
+}
+
+.agent-tile.last {
+  border-color: var(--tx-3);
 }
 
 .agent-tile-name {

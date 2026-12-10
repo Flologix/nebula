@@ -153,8 +153,12 @@ export function SettingsPage({
     return () => el.removeEventListener("scroll", onScroll);
   }, []);
 
+  // The page's own scroll, by the section's place in it: `scrollIntoView` left the page where it was in the Mac test
+  // (Model, 2026-12-10).
   const go = (id: SectionId) => {
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const el = page.current;
+    const section = document.getElementById(`settings-${id}`);
+    if (el && section) el.scrollTo({ top: el.scrollTop + section.getBoundingClientRect().top - el.getBoundingClientRect().top - 12, behavior: "smooth" });
     setActive(id);
   };
 
@@ -529,6 +533,7 @@ const LOGIN: Record<HarnessInfo["login"], string> = {
   api_key: "uses ANTHROPIC_API_KEY",
   signed_out: "not signed in: run claude in a terminal, then /login",
   unknown: "sign-in not checked here",
+  marv: "Nebula's own, in its own sandbox; its model is set under Model",
 };
 
 /** The harness plan, phase 2: each harness found, its version and login, and its chats now. */
@@ -565,7 +570,7 @@ function Harnesses() {
             )}
           </div>
         ))}
-        {list.some((h) => h.path) && (
+        {list.some((h) => h.path && h.id !== "marv") && (
           <div className="settings-item">
             <span className="grow">
               <b>Outer sandbox</b>{" "}

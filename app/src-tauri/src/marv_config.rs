@@ -1,7 +1,8 @@
 //! The few settings of Marv's own file (`~/.marv/config.json`, shared with `marv`) the desktop's Settings and Teams
 //! show (kernel #53): `smallModel`, and the mesh's `wake`, `radio` and `cards`. Each change is the person's click, saved
 //! merged with the file as it is now (`ConfigStore::save_merged`), so a running `marv`'s own save isn't lost.
-//! And [`seed`]: the desktop's first-run choice, for a `marv` that has no provider yet.
+//! And [`seed`]: the desktop's first-run choice, for a `marv` that has no provider yet; [`adopt`]: a model the person
+//! picks in the desktop, for the next Marv chat.
 
 use std::path::Path;
 
@@ -145,9 +146,70 @@ pub fn seeded(file: Option<&FileConfig>, choice: &DesktopChoice) -> Option<FileC
     if next.model.as_deref().is_none_or(|m| m.trim().is_empty())
         && let Some(model) = model
     {
-        next.model = Some(model.to_string());
+        // The model's name on its provider: Ollama was asked for `ollama/qwen3`.
+        let (routed, name) = route(model);
+        next.model = Some(if routed == provider { name } else { model }.to_string());
     }
     Some(next)
+}
+
+/// The provider a desktop model id runs on, and the model's name there: its prefix routes it (`ollama/qwen3:8b` runs
+/// `qwen3:8b` on Ollama), anything else is OpenRouter's, as the desktop routes it (`marv_web::host::provider_option`).
+fn route(model: &str) -> (ProviderKind, &str) {
+    use marv_web::host::{CHATGPT_PREFIX, KIMI_PREFIX, OLLAMA_PREFIX, ZAI_PREFIX};
+    for (prefix, kind) in [
+        (OLLAMA_PREFIX, ProviderKind::Ollama),
+        (ZAI_PREFIX, ProviderKind::Zai),
+        (KIMI_PREFIX, ProviderKind::Kimi),
+        (CHATGPT_PREFIX, ProviderKind::ChatGpt),
+    ] {
+        if let Some(name) = model.strip_prefix(prefix) {
+            return (kind, name);
+        }
+    }
+    (ProviderKind::OpenRouter, model)
+}
+
+/// `file` on the model the person just picked in the desktop (setup's or Settings → Model's), with the provider it
+/// routes to and that provider's key when the file has none; None when it's on it already, or the provider needs a key
+/// nobody has given. Unlike [`seeded`] this changes a Marv set up already: Settings' Default model said qwen3:8b and the
+/// next Marv chat still started on the DeepSeek its own setup had saved (the Mac test, 2026-12-10). Called for a pick
+/// only, never at start, so a `/setup` done in a chat stays until the next pick here.
+pub fn adopted(file: Option<&FileConfig>, model: &str, choice: &DesktopChoice) -> Option<FileConfig> {
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let (provider, name) = route(model);
+    let key = |k: Option<&str>| k.map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
+    let mut next = file.cloned().unwrap_or_default();
+    match provider {
+        ProviderKind::OpenRouter => next.api_key = key(next.api_key.as_deref()).or(key(choice.api_key)),
+        ProviderKind::Zai => next.zai_api_key = key(next.zai_api_key.as_deref()).or(key(choice.zai_api_key)),
+        ProviderKind::Kimi => next.kimi_api_key = key(next.kimi_api_key.as_deref()).or(key(choice.kimi_api_key)),
+        _ => {}
+    }
+    let keyless = match provider {
+        ProviderKind::OpenRouter => next.api_key.is_none(),
+        ProviderKind::Zai => next.zai_api_key.is_none(),
+        ProviderKind::Kimi => next.kimi_api_key.is_none(),
+        _ => false,
+    };
+    if keyless {
+        return None;
+    }
+    next.provider = Some(provider);
+    next.model = Some(name.to_string());
+    (file != Some(&next)).then_some(next)
+}
+
+/// [`adopted`], saved. Whether the file changed.
+pub fn adopt(dir: &Path, model: &str, choice: &DesktopChoice) -> Result<bool, String> {
+    let store = ConfigStore::new(dir);
+    let base = store.load().map_err(|e| e.to_string())?;
+    let Some(next) = adopted(base.as_ref(), model, choice) else { return Ok(false) };
+    store.save_merged(&next, base.as_ref()).map_err(|e| format!("Couldn't save your Marv settings: {e}"))?;
+    Ok(true)
 }
 
 /// [`seeded`], saved: before a chat's Marv starts. Whether the file changed.
@@ -219,6 +281,30 @@ mod tests {
         let ollama = DesktopChoice { provider: Some("ollama"), model: "qwen3", ..DesktopChoice::default() };
         assert_eq!(seeded(None, &ollama).unwrap().provider, Some(ProviderKind::Ollama));
         assert!(seeded(None, &DesktopChoice { provider: Some("someday"), ..DesktopChoice::default() }).is_none());
+    }
+
+    #[test]
+    fn a_pick_in_the_desktop_moves_a_marv_set_up_already() {
+        let file = FileConfig {
+            provider: Some(ProviderKind::OpenRouter),
+            api_key: Some("sk-or-v1-theirs".into()),
+            model: Some("deepseek/deepseek-v4.1-flash".into()),
+            ..FileConfig::default()
+        };
+        let next = adopted(Some(&file), "ollama/qwen3:8b", &DesktopChoice::default()).unwrap();
+        assert_eq!((next.provider, next.model.as_deref()), (Some(ProviderKind::Ollama), Some("qwen3:8b")));
+        assert_eq!(next.api_key.as_deref(), Some("sk-or-v1-theirs"), "its key stays for later");
+        // Back on OpenRouter, with its own key kept over the desktop's.
+        let back = adopted(Some(&next), "z-ai/glm-5.3-flash", &openrouter(Some(KEY), "")).unwrap();
+        assert_eq!((back.provider, back.model.as_deref()), (Some(ProviderKind::OpenRouter), Some("z-ai/glm-5.3-flash")));
+        assert_eq!(back.api_key.as_deref(), Some("sk-or-v1-theirs"));
+        // On it already: nothing to save.
+        assert!(adopted(Some(&back), "z-ai/glm-5.3-flash", &DesktopChoice::default()).is_none());
+        // No key anywhere for the provider it routes to: left to `marv`'s setup.
+        assert!(adopted(None, "kimi/kimi-for-coding", &openrouter(Some(KEY), "")).is_none());
+        assert!(adopted(None, " ", &openrouter(Some(KEY), "")).is_none());
+        let fresh = adopted(None, "m/n", &openrouter(Some(KEY), "")).unwrap();
+        assert_eq!(fresh.api_key.as_deref(), Some(KEY));
     }
 
     #[test]

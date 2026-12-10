@@ -1390,6 +1390,9 @@ impl Bridge {
     pub fn app_options(&self, splash_ms: u64) -> AppOptions {
         // marv-rs: Nebula runs Marv in a terminal it watches for quiet (`MARV_STILL`): the martian holds still there.
         let still = std::env::var_os("MARV_STILL").is_some_and(|v| !v.is_empty() && v != "0");
+        // And no splash: each new chat opened on "press any key to continue" (Nebula's Mac test, 2026-12-10), a key
+        // nobody had to press in a terminal they didn't open themselves.
+        let splash_ms = if still { 0 } else { splash_ms };
         AppOptions { welcome: self.welcome(), status: self.status_info(), splash_ms, render: Default::default(), still }
     }
 
