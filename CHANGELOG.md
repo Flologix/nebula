@@ -8,7 +8,7 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ### Added
 
-- Marv desktop: **What signing in keeps for you.** Under Settings › Plan & account, a signed-in Nebula can sync your settings across computers (theme, pinned projects, when idle chats archive; on unless you turn it off) and keep Output in your account (off until you turn it on): each finished day's numbers and project names, never paths, prompts or code, so Output still compares months after the agents delete their chats. The same page lists the days kept by project and deletes one project's or all of them; deleting the account deletes them too, and the account's export includes them.
+- Marv desktop: **What signing in keeps for you.** Under Settings › Account, a signed-in Nebula can sync your settings across computers (theme, pinned projects, when idle chats archive; on unless you turn it off) and keep Output in your account (off until you turn it on): each finished day's numbers and project names, never paths, prompts or code, so Output still compares months after the agents delete their chats. The same page lists the days kept by project and deletes one project's or all of them; deleting the account deletes them too, and the account's export includes them.
 
 - Marv desktop: **Pin a project to the top.** Right-click a folder (or its ⋯ menu) and choose Pin to the top: it comes first in its list, in the order you pinned. Settings sync carries the pins to your other computers.
 
@@ -30,7 +30,7 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ### Fixed
 
-- Marv desktop: **Signed out elsewhere, Sign in again.** When the server no longer accepts this computer's sign-in, Plan & account offers Sign in again instead of Manage subscription (which the server would refuse too). A Google or GitHub sign-in the server isn't set up for says so at once, instead of waiting five minutes for the browser.
+- Marv desktop: **Signed out elsewhere, Sign in again.** When the server no longer accepts this computer's sign-in, Settings › Account offers Sign in again instead of Manage subscription (which the server would refuse too). A Google or GitHub sign-in the server isn't set up for says so at once, instead of waiting five minutes for the browser.
 
 - Marv desktop: **Auto-archive spares chats with no last-used time yet** (last used in 1.0.4 or earlier): their idle days start counting when they're first listed. **Output counts projects with commits and no agent history**, and its "no comparison" goes by the oldest history file. **A detached-HEAD worktree chat counts its commits** from where it started, and says why Merge is off. **Ctrl+K and "Not done" bring a chat back out of Archived**, the open one too; Esc gives focus back. Output's trends, loading, contrast and narrow layout. The chat list refreshes every 30 s, so a chat deleted outside the window goes.
 - Marv desktop: **Notifications for terminal chats.** A Claude Code or Codex chat you aren't looking at tells you when it finishes, when it asks you something (Claude Code's permission prompts, a folder trust question holding up a team), and when its whole team is idle; a question's notification goes once it's answered.

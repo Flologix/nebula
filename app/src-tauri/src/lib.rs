@@ -889,7 +889,7 @@ fn plan_login_cancel() {
     plan::cancel_sign_in();
 }
 
-/// The first run's "Sign in to Marv" step, skipped: it doesn't show again (Settings › Plan & account signs in later).
+/// The first run's "Sign in to Marv" step, skipped: it doesn't show again (Settings › Account signs in later).
 #[tauri::command]
 fn account_step_done(desktop: State<'_, Desktop>) -> Result<AppInfo, String> {
     desktop.store.modify_settings(|settings| settings.account_asked = true)?;
@@ -4629,7 +4629,7 @@ async fn project_output(
     Ok(view)
 }
 
-/// Everything Output keeps in the person's account, oldest first, for Settings › Plan & account › Your data.
+/// Everything Output keeps in the person's account, oldest first, for Settings › Account › Your data.
 #[tauri::command]
 async fn account_output(desktop: State<'_, Desktop>) -> Result<Vec<output::KeptDay>, String> {
     plan::kept_output(&desktop.plan_ctx(), "1970-01-01").await

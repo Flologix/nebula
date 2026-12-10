@@ -5,7 +5,7 @@ import { type KeptDay, keptSummary } from "../lib/output";
 import { PROFILE_EVENT, keepOutput, setKeepOutput, setSyncSettings, syncSettings, touchProfile } from "../lib/profile";
 
 /**
- * Settings › Plan & account, signed in: what the account keeps for this person and their switches. Settings sync
+ * Settings › Account, signed in: what the account keeps for this person and their switches. Settings sync
  * (theme, pinned projects, archive days; on unless turned off) and Output's days (off until turned on: each day's
  * numbers and project names, never paths, prompts or code), listed by project with Delete, and Delete all.
  */

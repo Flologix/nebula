@@ -4211,7 +4211,7 @@ button.space {
   background: var(--bg-2);
 }
 
-/* Settings › Plan & account: what the account keeps (sync, Output's days) and deleting it. */
+/* Settings › Account: what the account keeps (sync, Output's days) and deleting it. */
 .account-data {
   display: flex;
   flex-direction: column;

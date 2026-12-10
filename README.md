@@ -15,10 +15,13 @@
 
 Nebula runs Marv, Claude Code, Codex, Gemini CLI, OpenCode and about fifteen other agents it detects on your computer (and
 any command you add yourself), each chat in its own terminal. Chats can work as a team and message each other, edit in
-their own git worktrees, and are checkpointed so you can go back. Activity charts the work in each project, so you can
-see which one has gone quiet. You set budgets and approvals, and you can let a chat keep working while you're away: it
-does only what you allowed, and anything that needs you waits on the Home screen. Pick the Nebula theme under Settings ›
-Appearance for the deep-space look. Screenshots in this repository use demo data.
+their own git worktrees, and are checkpointed so you can go back. Activity shows each chat's agent, status and spend,
+charts the work in each project, and Output measures what the agents' work came to against your own past: your time per change that stayed on the main
+branch, lead time, rework and cost per change, by project and by agent (mark a chat done when it reached a result with
+no commit). You set budgets and approvals, and you can let a chat keep working while you're away: it does only what you
+allowed, and anything that needs you waits on the Home screen. Pin your main projects to the top of the folder list,
+and pick a theme under Settings › Appearance: Light, Dark, Nebula's deep space, Amber, Honey, Forest or Ocean.
+Screenshots in this repository use demo data.
 
 ## Download
 
@@ -88,8 +91,11 @@ For a quick local install on Linux or macOS, run `app/install-desktop.sh`. The t
 ## Free and paid
 
 The app and Marv are free and open source under Apache-2.0. Teams and Apps need a free Marv account (Google, GitHub or
-email sign-in under Settings > Account). FlologixAI also offers optional paid plans (Founding, and
-Pro with models included) as a separate service. You don't need one to use Nebula: bring your own model key, a
+email sign-in under Settings > Account). Signed in, your settings (theme, pinned projects, auto-archive) sync across
+your computers, and you can keep Output's daily numbers in your account, so months still compare after the agents
+delete old chats: only numbers and project folder names, never paths, prompts or code, listed and deletable in
+Settings > Account. FlologixAI also offers optional paid plans (Founding, and Pro with models included) as a separate
+service. You don't need one to use Nebula: bring your own model key, a
 subscription you already pay for, or a local model.
 
 ## Contributing, security, license
