@@ -27,6 +27,10 @@ pub const DEFAULT_URL: &str = "https://www.flologixai.com/api/marv-plan";
 
 /// Who signs in, for the server's sign-up record (`signup_client`).
 const CLIENT: &str = "marv-os";
+/// The Terms of Service version the sign-in form names ("By signing in you agree to the Terms…"; the site's
+/// `TERMS_VERSION`), sent with each sign-in so the account records it. Nebula's sign-in sent none, so no Nebula account
+/// had agreed to them.
+pub const TERMS: &str = "2026-12-10";
 
 /// The licence signer's Ed25519 public key (32 raw bytes, base64): the production pair, made 2026-11-16 (its private
 /// half is only on the server, `MARV_LICENCE_SIGNING_KEY`). The CLI (`marv login`) holds the same key.
@@ -447,7 +451,8 @@ impl Client {
 
     /// `marketing`: the person ticked "Email me about Marv updates" (consent; never sent as true otherwise).
     pub async fn login_verify(&self, email: &str, code: &str, device: &str, marketing: bool) -> Result<String, ApiError> {
-        let body = json!({ "email": email, "code": code, "device": device, "client": CLIENT, "marketing": marketing });
+        let body =
+            json!({ "email": email, "code": code, "device": device, "client": CLIENT, "marketing": marketing, "terms": TERMS });
         let answer = self.call(true, "/login/verify", None, Some(body)).await?;
         let token = answer.get("token").and_then(Value::as_str).unwrap_or_default();
         if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -770,7 +775,7 @@ pub fn cancel_sign_in() {
 pub fn sign_in_url(base: &str, provider: &str, challenge: &str, state: &str, port: u16, marketing: bool) -> String {
     let consent = if marketing { "&marketing=1" } else { "" };
     format!(
-        "{}/oauth/{provider}/start?challenge={challenge}&state={state}&port={port}&client={CLIENT}{consent}",
+        "{}/oauth/{provider}/start?challenge={challenge}&state={state}&port={port}&client={CLIENT}&terms={TERMS}{consent}",
         base.trim_end_matches('/')
     )
 }
@@ -1372,6 +1377,7 @@ mod tests {
         assert_eq!(start.path(), "/oauth/google/start");
         let param = |k: &str| start.query_pairs().find(|(q, _)| q == k).map(|(_, v)| v.into_owned());
         assert_eq!((param("client").as_deref(), param("marketing").as_deref()), (Some("marv-os"), Some("1")));
+        assert_eq!(param("terms").as_deref(), Some(TERMS), "the terms the form named");
         // The verifier sent at the end is the one the challenge in the browser was made from.
         let challenge = start.query_pairs().find(|(k, _)| k == "challenge").unwrap().1.into_owned();
         let finish = seen.lock().unwrap().iter().find(|r| r.path == "/oauth/finish").cloned().unwrap();
@@ -1426,6 +1432,7 @@ mod tests {
             (Some("marv-os"), Some(false))
         );
         assert_eq!(verifies[1].body["marketing"], true);
+        assert_eq!(verifies[1].body["terms"], TERMS);
         assert_eq!(installed, Some(KeySetup::Installed));
         assert!(status.signed_in && status.online && status.key_in_use && !status.own_key);
         assert_eq!((status.effective.as_str(), status.licence), ("pro_models", "valid"));
@@ -1441,7 +1448,7 @@ mod tests {
             seen.lock().unwrap().iter().find(|s| s.path == "/login/verify" && s.body["code"] == "123456").cloned().unwrap();
         assert_eq!(
             verify.body,
-            json!({ "email": "a@b.co", "code": "123456", "device": "Nebula on ws", "client": "marv-os", "marketing": true })
+            json!({ "email": "a@b.co", "code": "123456", "device": "Nebula on ws", "client": "marv-os", "marketing": true, "terms": TERMS })
         );
 
         let file = read_plan(dir.path()).unwrap();

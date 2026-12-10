@@ -45,3 +45,5 @@ chat no longer spends a minute copying your home folder.
 - **Count this install as in use, if you want.** Setup's last step asks (unticked), and so does Settings › About. Yes
   sends a daily check-in with the update check: a random id made on your computer, Nebula's version and your system,
   nothing else. Until you say yes, nothing is sent.
+- **Signing in names the terms.** The sign-in form says that signing in agrees to the Terms of Service and Privacy
+  Policy, with links, and your account records which version.

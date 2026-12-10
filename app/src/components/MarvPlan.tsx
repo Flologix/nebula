@@ -118,6 +118,18 @@ export function MarvPlanSignIn({ onSignedIn, onCancel }: { onSignedIn: (status: 
           Email me about Nebula updates (now and then; unsubscribe any time)
         </label>
       )}
+      {/* Each sign-in records this version of the terms (`plan::TERMS`): the form names them before anyone signs in. */}
+      <p className="faint small">
+        By signing in you agree to the{" "}
+        <button className="link" onClick={() => void desktop.openUrl("https://www.flologixai.com/terms")}>
+          Terms of Service
+        </button>{" "}
+        and{" "}
+        <button className="link" onClick={() => void desktop.openUrl("https://www.flologixai.com/privacy")}>
+          Privacy Policy
+        </button>
+        .
+      </p>
       {error && <p className="notice error">{error}</p>}
     </div>
   );
