@@ -115,6 +115,7 @@ export function SettingsPage({
   const [version, setVersion] = useState<string | null>(null);
   const [kernel, setKernel] = useState<string | null>(null);
   const [updateCheck, setUpdateCheck] = useState(true);
+  const [usagePing, setUsagePing] = useState(false);
   const [agents, setAgents] = useState<TerminalAgent[]>([]);
   const [picker, setPicker] = useState<{ tab?: "openrouter" | "plan" | "ollama"; n: number } | null>(null);
   const [active, setActive] = useState<SectionId>("plan");
@@ -124,6 +125,7 @@ export function SettingsPage({
     desktop.hangReports().then(setReports, () => setReports(null));
     desktop.appVersion().then(setVersion, () => setVersion(null));
     desktop.updateCheckOn().then(setUpdateCheck, () => {});
+    desktop.usagePing().then((on) => setUsagePing(on === true), () => {});
     desktop.about().then((a) => setKernel(a.version), () => setKernel(null));
     desktop.terminalAgents().then(setAgents, () => setAgents([]));
   }, []);
@@ -442,7 +444,24 @@ export function SettingsPage({
             />
             <div>
               <div id="update-check">Tell me when a new version is out</div>
-              <div className="muted small">Once a day Nebula asks GitHub for the latest release, and tells FlologixAI this install is in use: a random id, the version and your system. Nothing else is sent.</div>
+              <div className="muted small">Once a day Nebula asks GitHub for the latest release. Nothing else is sent.</div>
+            </div>
+          </div>
+          <div className="switch">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={usagePing}
+              aria-labelledby="usage-ping"
+              className={`toggle${usagePing ? " on" : ""}`}
+              onClick={() => guard("about", () => desktop.setUsagePing(!usagePing).then(() => setUsagePing(!usagePing)))}
+            />
+            <div>
+              <div id="usage-ping">Count this install as in use</div>
+              <div className="muted small">
+                With the update check, once a day: a random id made on this computer, Nebula's version and your system (macOS, Windows or
+                Linux), so FlologixAI knows how many installs are in use. No name, account, files or usage.
+              </div>
             </div>
           </div>
           <div className="about-actions">

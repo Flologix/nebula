@@ -42,6 +42,6 @@ chat no longer spends a minute copying your home folder.
 - **Terminals on a Mac draw new output at once.** A finished answer or an approval no longer waits for you to scroll.
 - **Settings › Model** scrolls to its section when you click it.
 - **See plans** opens Nebula's page.
-- **A count of installs in use.** Nebula's daily update check now also tells FlologixAI that this install is in use:
-  a random id made at install, its version and your system, nothing else. It's off when the update check is off
-  (Settings › About).
+- **Count this install as in use, if you want.** Setup's last step asks (unticked), and so does Settings › About. Yes
+  sends a daily check-in with the update check: a random id made on your computer, Nebula's version and your system,
+  nothing else. Until you say yes, nothing is sent.

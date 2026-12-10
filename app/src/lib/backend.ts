@@ -827,6 +827,8 @@ export const desktop = {
   /** Settings › About: whether Nebula checks for a newer release. */
   updateCheckOn: () => invoke<boolean>("update_check_on"),
   setUpdateCheck: (on: boolean) => invoke<void>("set_update_check", { on }),
+  usagePing: () => invoke<boolean | null>("usage_ping"),
+  setUsagePing: (on: boolean) => invoke<void>("set_usage_ping", { on }),
   /** Kernel #41: how many hang reports there are, and where. */
   hangReports: () => invoke<HangReports>("hang_reports"),
   /** Kernel #41: the reports' folder in the file manager. */

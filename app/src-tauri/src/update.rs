@@ -8,7 +8,8 @@
 //! - **The check-in:** with each check that asks (at most once a day), the site is told this install is in use:
 //!   [`PING_URL`] with a random id made once ([`install_id`], `install-id` in the data folder), the version and the
 //!   system. Nothing else, and nothing is waited for: a site that's down changes nothing. It counts the installs in use
-//!   and their versions (downloads alone said neither). Off with the check.
+//!   and their versions (downloads alone said neither). Only once the person said yes (setup's box, Settings ›
+//!   About: `usage_ping`), and off with the check.
 //! - **Off:** Settings › About, `MARV_NO_UPDATE_CHECK` (any value) or `CI` in the environment, and debug builds (their
 //!   version is the workspace's, not a release's).
 //! - The last answer is kept in the app's data folder (`update-check.json`), so a launch within the day asks nothing.

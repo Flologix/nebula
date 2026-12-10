@@ -2006,6 +2006,17 @@ img.flai {
   border-top: 1px solid var(--ui-2);
 }
 
+.setup-count {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--tx-2);
+}
+
+.setup-count input {
+  margin-top: 3px;
+}
+
 .setup-needs {
   display: flex;
   flex-wrap: wrap;

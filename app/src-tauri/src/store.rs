@@ -47,6 +47,10 @@ pub struct Settings {
     /// Settings › About.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_check: Option<bool>,
+    /// The daily check-in (`update.rs`): Some(true) only once the person said yes (setup, or Settings › About).
+    /// None, unasked, sends nothing: a random id kept on the computer and sent daily is asked for, not assumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_ping: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

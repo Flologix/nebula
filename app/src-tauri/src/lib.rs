@@ -5289,6 +5289,8 @@ pub fn run() {
             update_available,
             update_check_on,
             set_update_check,
+            usage_ping,
+            set_usage_ping,
             hang_reports,
             open_hang_reports,
         ])
@@ -5594,8 +5596,9 @@ async fn update_available(app: AppHandle, desktop: State<'_, Desktop>) -> Result
     let current = app.package_info().version.to_string();
     let now = now_ms() / 1000;
     let data = desktop.store.data_dir();
-    // A check that asks also says this install is in use (`update.rs`), without waiting for the answer.
-    if !update::fresh(data, now) {
+    // A check that asks also says this install is in use (`update.rs`), without waiting for the answer: only when the
+    // person said yes to it.
+    if desktop.store.settings().usage_ping == Some(true) && !update::fresh(data, now) {
         let os = match std::env::consts::OS {
             "macos" => "macos",
             "windows" => "windows",
@@ -5618,6 +5621,17 @@ fn update_check_on(desktop: State<'_, Desktop>) -> bool {
 #[tauri::command]
 fn set_update_check(desktop: State<'_, Desktop>, on: bool) -> Result<(), String> {
     desktop.store.modify_settings(|settings| settings.update_check = if on { None } else { Some(false) })
+}
+
+/// Setup and Settings › About: the daily check-in's answer, None while unasked.
+#[tauri::command]
+fn usage_ping(desktop: State<'_, Desktop>) -> Option<bool> {
+    desktop.store.settings().usage_ping
+}
+
+#[tauri::command]
+fn set_usage_ping(desktop: State<'_, Desktop>, on: bool) -> Result<(), String> {
+    desktop.store.modify_settings(|settings| settings.usage_ping = Some(on))
 }
 
 /// Kernel #41: what this launch did at start, for the page once (it closed an earlier window that stopped responding).

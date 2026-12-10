@@ -60,6 +60,9 @@ export function Onboarding({
     setShown(next && STEPS.indexOf(next) < reached ? next : null);
   };
   const [installed, setInstalled] = useState<AppStatus[]>([]);
+  // The daily check-in, asked here and never ticked for the person: their answer is saved as setup ends.
+  const [count, setCount] = useState(false);
+  const finish = () => void desktop.setUsagePing(count).finally(onFinish);
   const refresh = () => desktop.appsStatus().then(setInstalled, () => {});
 
   useEffect(() => {
@@ -160,8 +163,15 @@ export function Onboarding({
                 , or later from Settings › Account.
               </p>
             )}
+            <label className="setup-count small">
+              <input type="checkbox" checked={count} onChange={(e) => setCount(e.target.checked)} />
+              <span>
+                Count this install as in use: once a day, a random id, Nebula&apos;s version and your system go to FlologixAI. No name, files or
+                usage. Change it any time in Settings › About.
+              </span>
+            </label>
             {nav(
-              <button className="btn primary" onClick={onFinish}>
+              <button className="btn primary" onClick={finish}>
                 {installed.length ? "Done" : info.signedIn ? "Skip for now" : "Finish"}
               </button>,
             )}
