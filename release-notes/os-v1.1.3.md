@@ -20,6 +20,26 @@ See what your agents' work comes to, mark a chat done when it reaches a result, 
   Ocean (deep navy). Pick one under Settings › Appearance › Theme, which now shows a swatch for each. A dark theme's
   terminals take its colors.
 
+### Fixed
+
+These were found in a full user test before this release went out.
+
+- **Auto-archive no longer hides chats you're using after an upgrade.** A chat with no "last used" time yet (one last
+  used in 1.0.4 or earlier) starts its idle days from now instead of being archived on the first launch.
+- **A worktree chat in a folder on a detached HEAD** says how many commits it has, and why Merge is off: the folder
+  needs a branch checked out. Discard's question now says what it would throw away.
+- **Output counts every project with commits**, including ones you worked on by hand or only in Terminal or Marv chats.
+  Its "no comparison" note goes by how far back your agents' histories really reach, and gives the right date.
+- **Output is easier to read:**
+  - a day with a value between gaps shows as a dot;
+  - switching between 7, 30 and 90 days shows "Reading…" instead of the old numbers;
+  - rows with few changes are grey instead of nearly invisible;
+  - a narrow window wraps the heading and scrolls the table.
+- **Ctrl+K brings back an archived chat** even when it's the one already open, and Esc puts the cursor back in the
+  terminal you came from. Home chats show "Home" as their folder.
+- **"Not done" brings the chat back** out of Archived, and done chats show a ✓ in the list.
+- **A chat deleted outside this window** (by Marv or a team) leaves the list within 30 seconds.
+
 ### Known issues
 
 - **Output can't compare with the days before yet** if the agents' histories don't go back that far. Claude Code
@@ -27,7 +47,8 @@ See what your agents' work comes to, mark a chat done when it reaches a result, 
   showing a misleading comparison.
 - Marv's own chats aren't counted in Output's time and changes yet, only in chats done.
 - **macOS and Windows builds aren't signed yet**, so each asks once before the first open.
-- The download files keep their old names (`Marv_1.1.2_…`) for this release.
+- The download files keep their old names (`Marv_1.1.3_…`) for this release.
+- Light themes keep a dark terminal. The duplicate row for a Marv chat in its folder is still there.
 
 ### Feedback
 

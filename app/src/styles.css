@@ -2147,8 +2147,9 @@ img.flai {
 
 .act-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 12px;
+  gap: 4px 12px;
   margin-bottom: 12px;
 }
 
@@ -2353,7 +2354,7 @@ img.flai {
 
 .output-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 10px;
   margin-bottom: 8px;
 }
@@ -2414,8 +2415,18 @@ img.flai {
   font-size: 12px;
 }
 
+/* A narrow window scrolls the table, not the page. */
+.output-table-wrap {
+  overflow-x: auto;
+}
+
+.output-table th {
+  white-space: nowrap;
+}
+
+/* Few changes: the per-change numbers are rough. Muted, not faint: faint text is too pale to read in a table. */
 .output-table .act-row.quiet td {
-  color: var(--tx-3);
+  color: var(--tx-2);
 }
 
 /* Work by project: the metric and how many projects, then the legend, the chart and the table. */
@@ -3628,6 +3639,8 @@ button.space {
 
 .segmented {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   border: 1px solid var(--ui-2);
   border-radius: var(--r);
   overflow: hidden;

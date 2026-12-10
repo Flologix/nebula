@@ -20,7 +20,9 @@
 //! - **Lead time** is a change's ask to its commit: from the chat's first prompt after its commit before (or its first
 //!   prompt) to the commit, the median change. Not the chat's age: a chat kept open for days asks for many things.
 //! - **The window before** is compared only when the histories reach back to it: Claude Code deletes its chats after
-//!   30 days by default while git keeps everything, so a window before them would look all changes and no time.
+//!   30 days by default while git keeps everything, so a window before them would look all changes and no time. How
+//!   far back they reach is the oldest history file's, not the oldest event read (only a day before the window before
+//!   is read, so a quiet day there would look like the histories' start).
 //! - **Cost** is the requests made in the project's folders, at list prices (as `agent_usage` prices them).
 //! - **Done** is the chats the person marked done, by when: a result with or without a commit (research, mail, a
 //!   plan), in any folder and with any agent, Marv's and Home chats too (Home a row of its own, key `""`).
@@ -183,7 +185,8 @@ pub struct OutputView {
     /// The window in steps (a day each up to 14 days, else a week), oldest first, from `since_ms`.
     pub step_days: u64,
     pub trend: Vec<Numbers>,
-    /// The first prompt or reply the histories still have; `None`: none.
+    /// About how far back the agents' histories go: the oldest prompt or reply read, or the oldest history file's last
+    /// change if that's earlier (files older than the window aren't read); `None`: none.
     pub history_from_ms: Option<u64>,
     /// The most changes first.
     pub projects: Vec<OutputRow>,
@@ -279,8 +282,19 @@ impl Data {
         let (minutes, slots) = (minutes.into_iter().collect(), slots.into_iter().collect());
 
         let mut commits = Vec::new();
-        for (root, log) in logs {
-            let Some(p) = projects.iter().position(|q| q == root) else { continue };
+        // Sorted, so a project's place doesn't depend on the map's order.
+        let mut roots_with_logs: Vec<&PathBuf> = logs.keys().collect();
+        roots_with_logs.sort();
+        for root in roots_with_logs {
+            let log = &logs[root];
+            // A project with commits and no agent history (by hand, a Terminal or Marv chat) is one too.
+            let p = match projects.iter().position(|q| q == root) {
+                Some(p) => p,
+                None => {
+                    projects.push(root.clone());
+                    projects.len() - 1
+                }
+            };
             let reverted: HashSet<&str> = log.iter().filter_map(|c| c.reverts.as_deref()).collect();
             let mut sorted: Vec<&Commit> = log.iter().collect();
             sorted.sort_by_key(|c| c.at_ms);
@@ -428,11 +442,14 @@ pub fn total(
         .map(|p| {
             let now = data.numbers(since_ms, to, |q, _| q == p);
             let before = data.numbers(previous_since_ms, since_ms, |q, _| q == p);
+            // The agents at work in it in the window, not those only read for the window before.
+            let in_window = |at: u64| at >= since_ms && at < to;
             let with: BTreeSet<&str> = data
                 .chats
                 .iter()
+                .filter(|c| c.prompts.iter().chain(&c.commits).any(|at| in_window(*at)))
                 .map(|c| (c.project, c.agent))
-                .chain(data.done.iter().map(|(q, a, _)| (*q, *a)))
+                .chain(data.done.iter().filter(|(_, _, at)| in_window(*at)).map(|(q, a, _)| (*q, *a)))
                 .filter(|(q, _)| *q == p)
                 .map(|(_, a)| a)
                 .collect();
@@ -515,6 +532,14 @@ pub fn read(
     }
     let events = events.into_iter().filter(|e| e.at_ms >= read_from).collect();
     let mut view = total(events, requests, done, &logs, &roots, home, Span { since_ms, now_ms, days });
+    // The events read start only a day before the window before, whatever the histories hold: how far back they go is
+    // the oldest history file's (a file's last change is after its first line, so this errs late, never early).
+    let oldest_file =
+        agent_usage::history_files(home, 0).iter().map(|(_, p)| agent_usage::modified_ms(p)).filter(|ms| *ms > 0).min();
+    view.history_from_ms = match (view.history_from_ms, oldest_file) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     view.problems = problems;
     view
 }
@@ -698,6 +723,28 @@ mod tests {
             view.agents.iter().map(|a| (a.key.as_str(), a.now.done)).collect::<Vec<_>>(),
             [("claude-code", 1), ("marv", 1)]
         );
+    }
+
+    /// A project with commits and no agent history at all (by hand, or a Terminal chat) still counts, by hand.
+    #[test]
+    fn a_project_with_no_history_still_counts_its_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let handmade = home.join("handmade");
+        std::fs::create_dir_all(handmade.join(".git")).unwrap();
+        let t = 20_000 * DAY_MS + 3_600_000;
+        let logs = HashMap::from([(
+            handmade.clone(),
+            vec![commit("c1", t, "Notes", &["a.md"]), commit("c2", t + 1000, "More", &["b.md"])],
+        )]);
+        let span = Span { since_ms: 20_000 * DAY_MS, now_ms: t + 60_000, days: 1 };
+        let view = total(Vec::new(), Vec::new(), &[], &logs, &[], home, span);
+        assert_eq!(view.now.changes, 2);
+        assert_eq!(
+            view.projects.iter().map(|p| (p.key.clone(), p.now.changes)).collect::<Vec<_>>(),
+            [(handmade.to_string_lossy().into_owned(), 2)]
+        );
+        assert_eq!(view.agents.iter().map(|a| (a.key.as_str(), a.now.changes)).collect::<Vec<_>>(), [("", 2)]);
     }
 
     /// Two chats waiting at once are one person's minutes.

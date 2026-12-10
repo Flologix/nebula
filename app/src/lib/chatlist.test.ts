@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type ListedChat, folderOrder, searchChats, shortFolder, splitArchived, staleChats } from "./chatlist.ts";
+import { type ListedChat, folderOrder, searchChats, shortFolder, splitArchived, staleChats, unstamped } from "./chatlist.ts";
 import type { LiveChat } from "./places.ts";
 
 const chat = (id: string, more: Partial<ListedChat> = {}): ListedChat => ({ id, folder: "/home/me/Projects/nebula", title: id, created: 1, ...more });
@@ -31,8 +31,13 @@ test("only chats idle for the days, not running, pinned, in a team, open or arch
     chat("gone", { archived: 5 }),
     chat("new", { created: 9 * day }),
   ];
-  const stale = staleChats(chats, [live("running", { asleep: true })], { touched: 8 * day }, now, 7, "open");
+  const stamps = Object.fromEntries(chats.map((c) => [c.id, 1]));
+  const stale = staleChats(chats, [live("running", { asleep: true })], { ...stamps, touched: 8 * day, new: 9 * day }, now, 7, "open");
   assert.deepEqual(stale.map((c) => c.id), ["stale"]);
+  // Upgrading from before stamps: an old chat with none may be in use, so it isn't archived; it's stamped instead.
+  assert.deepEqual(staleChats(chats, [], {}, now, 7, null), []);
+  assert.deepEqual(unstamped(chats, stamps).length, 0);
+  assert.deepEqual(unstamped(chats, {}).map((c) => c.id), chats.map((c) => c.id));
   assert.deepEqual(staleChats(chats, [], {}, now, 0, null), [], "0 days: off");
 });
 

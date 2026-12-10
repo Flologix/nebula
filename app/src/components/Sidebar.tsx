@@ -330,6 +330,11 @@ export function Sidebar({
             <Icon name="pin" size={12} />
           </span>
         )}
+        {chat.done && (
+          <span className="nav-mark" title="Marked done: right-click for Not done">
+            <Icon name="check" size={12} />
+          </span>
+        )}
         {chat.worktree && (
           <span className="nav-mark" title={`Works in a worktree: ${chat.worktree.branch}`}>
             <Icon name="branch" size={12} />

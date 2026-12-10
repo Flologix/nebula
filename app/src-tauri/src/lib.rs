@@ -1135,13 +1135,17 @@ async fn archive_chat(desktop: State<'_, Desktop>, id: String, archived: bool) -
 
 /// Marks a chat done (the person's word that it came to a result: Activity's output counts it, commit or not) or not
 /// done. Done archives it with its wrap-up line, as Archive does; a pinned chat is marked but stays where it is. Not
-/// done leaves it where it is.
+/// done undoes that: the chat comes back out of Archived too (it isn't finished, so it belongs in the list).
 #[tauri::command]
 async fn mark_chat_done(desktop: State<'_, Desktop>, id: String, done: bool) -> Result<(), String> {
     let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if !done || chat.pinned {
-        desktop.store.update_chat(&id, |c| c.done = done.then_some(now))?;
+    if !done {
+        desktop.store.update_chat(&id, |c| (c.done, c.archived) = (None, None))?;
+        return Ok(());
+    }
+    if chat.pinned {
+        desktop.store.update_chat(&id, |c| c.done = Some(now))?;
         return Ok(());
     }
     archive(&desktop, &chat, |c| c.done = Some(now)).await

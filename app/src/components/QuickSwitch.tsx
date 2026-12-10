@@ -14,25 +14,36 @@ export function QuickSwitch({
   chats,
   live,
   touched,
+  home,
   onOpen,
   onClose,
 }: {
   chats: ChatRecord[];
   live: LiveChat[];
   touched: Record<string, number>;
+  /** The home folder: its chats' folder shows as "Home". */
+  home?: string;
   onOpen: (chat: ChatRecord) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  const found = searchChats(chats, query, touched, live);
+  const found = searchChats(chats, query, touched, live, 50, home);
   const states = new Map(live.map((l) => [l.id, l]));
   const pick = Math.min(at, Math.max(0, found.length - 1));
 
   useEffect(() => {
     list.current?.querySelector(".switch-row.on")?.scrollIntoView({ block: "nearest" });
   }, [pick]);
+  // Closed without picking (Esc, a click outside): focus goes back where it was, a terminal most often. Left on the
+  // page, what was typed next reached nothing.
+  useEffect(() => {
+    const before = document.activeElement;
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected && document.activeElement === document.body) before.focus();
+    };
+  }, []);
 
   return (
     <div className="modal switcher" onMouseDown={onClose}>
@@ -79,7 +90,7 @@ export function QuickSwitch({
                 <span className="switch-meta">
                   {c.archived && <span className="nav-badge">archived</span>}
                   <span className="nav-badge agent">{harnessTitle(c.harness ?? null)}</span>
-                  <span className="faint">{shortFolder(c.folder)}</span>
+                  <span className="faint">{shortFolder(c.folder, home)}</span>
                 </span>
               </div>
             );

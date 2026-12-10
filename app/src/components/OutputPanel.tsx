@@ -15,7 +15,7 @@ const dayText = (ms: number) => new Date(ms).toLocaleDateString(undefined, { mon
 function Trend({ view, measure }: { view: OutputView; measure: Measure }) {
   const values = view.trend.map((n) => measure.of(n));
   const known = values.filter((v): v is number => v !== null);
-  if (known.length < 2) return <div className="output-trend empty" />;
+  if (known.length === 0) return <div className="output-trend empty" />;
   const [w, h, pad] = [120, 28, 3];
   const max = Math.max(...known);
   const min = Math.min(...known);
@@ -40,7 +40,15 @@ function Trend({ view, measure }: { view: OutputView; measure: Measure }) {
       ))}
       {values.map((v, i) =>
         v === null ? null : (
-          <circle key={i} className="output-trend-dot" cx={x(i)} cy={y(v)} r={i === lastAt ? 2.5 : 0} vectorEffect="non-scaling-stroke" />
+          // The last point, and a point with no neighbour to draw a line to: a day between gaps is a dot, not nothing.
+          <circle
+            key={i}
+            className="output-trend-dot"
+            cx={x(i)}
+            cy={y(v)}
+            r={i === lastAt || ((values[i - 1] ?? null) === null && (values[i + 1] ?? null) === null) ? 2.5 : 0}
+            vectorEffect="non-scaling-stroke"
+          />
         ),
       )}
       {values.map((v, i) => (
@@ -60,14 +68,14 @@ function Tile({ view, measure }: { view: OutputView; measure: Measure }) {
   return (
     <div className="output-tile" title={measure.about}>
       <div className="output-value">{value === null ? "—" : measure.text(value)}</div>
-      <div className="output-label">{measure.label}</div>
+      <div className="output-label">{measure.id === "done" && value === 1 ? "chat done" : measure.label}</div>
       <div className="output-change" title={moved ? `${moved.better ? "Better" : "Worse"} than the days before` : "Nothing to compare with in the days before"}>
         {moved ? (
           <>
-            {moved.text} <span className="faint">{moved.better ? "better" : "worse"}</span>
+            {moved.text} <span className="muted">{moved.better ? "better" : "worse"}</span>
           </>
         ) : (
-          <span className="faint">no comparison</span>
+          <span className="muted">no comparison</span>
         )}
       </div>
       <Trend view={view} measure={measure} />
@@ -125,7 +133,10 @@ function OutputTable({ rows, kind }: { rows: OutputRow[]; kind: "project" | "age
  */
 export function OutputPanel({ folders, roots }: { folders: string[]; roots: string[] }) {
   const [days, setDays] = useState(30);
-  const [view, setView] = useState<OutputView | null>(null);
+  // The view with the days it's for: switching days shows "Reading…" until the new one is there, not the old numbers
+  // under the new heading.
+  const [loaded, setLoaded] = useState<{ days: number; view: OutputView } | null>(null);
+  const view = loaded?.days === days ? loaded.view : null;
   const [error, setError] = useState<string | null>(null);
   const [by, setBy] = useState<"project" | "agent">("project");
   const key = JSON.stringify([folders, roots]);
@@ -134,7 +145,7 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
     const [f, r] = JSON.parse(key) as [string[], string[]];
     const load = () =>
       desktop.projectOutput(days, f, r).then(
-        (v) => live && (setView(v), setError(null)),
+        (v) => live && (setLoaded({ days, view: v }), setError(null)),
         (e) => live && setError(String(e)),
       );
     void load();
@@ -146,7 +157,7 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
     <div className="act-section output">
       <div className="act-head">
         <h3>Output</h3>
-        <span className="faint">changes that stayed on the main branch, and what each took · against the {days} days before</span>
+        <span className="muted">changes that stayed on the main branch, and what each took · against the {days} days before</span>
         <span className="segmented act-total" role="radiogroup" aria-label="Days">
           {[7, 30, 90].map((d) => (
             <button key={d} role="radio" aria-checked={days === d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>
@@ -157,12 +168,12 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
       </div>
       {error && <p className="error">{error}</p>}
       {view?.problems.map((p) => (
-        <p key={p} className="faint">
+        <p key={p} className="muted">
           {p}
         </p>
       ))}
-      {!view && !error && <p className="faint">Reading the agents' history and git…</p>}
-      {view && view.now.changes === 0 && view.now.chats === 0 && view.now.done === 0 && <p className="faint">No chats or commits in these days.</p>}
+      {!view && !error && <p className="muted">Reading the agents' history and git…</p>}
+      {view && view.now.changes === 0 && view.now.chats === 0 && view.now.done === 0 && <p className="muted">No chats or commits in these days.</p>}
       {view && (view.now.changes > 0 || view.now.chats > 0 || view.now.done > 0) && (
         <>
           <div className="output-tiles">
@@ -170,14 +181,14 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
               <Tile key={m.id} view={view} measure={m} />
             ))}
           </div>
-          <p className="faint output-sum">
+          <p className="muted output-sum">
             {view.now.changes} {view.now.changes === 1 ? "change" : "changes"}
             {canCompare(view) ? ` (${view.before.changes} before)` : ""} · your time {duration(view.now.yourMinutes)}, the agents'{" "}
             {duration(view.now.agentMinutes)} · {view.now.chatsWithoutCommit} of {view.now.chats} chats ended with no commit
             {view.now.partlyPriced && " · some models have no known price"}
           </p>
           {!canCompare(view) && view.historyFromMs !== null && (
-            <p className="faint output-sum">
+            <p className="muted output-sum">
               No comparison: the agents' histories start {dayText(view.historyFromMs)}, after the {days} days before began (Claude Code deletes chats after 30
               days unless <code>cleanupPeriodDays</code> is set higher in its settings).
             </p>
@@ -191,8 +202,12 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
               ))}
             </span>
           </div>
-          {rows.length > 0 && <OutputTable rows={rows} kind={by} />}
-          <p className="faint output-note">
+          {rows.length > 0 && (
+            <div className="output-table-wrap">
+              <OutputTable rows={rows} kind={by} />
+            </div>
+          )}
+          <p className="muted output-note">
             Measured against your own past, not a guess at the time by hand. A change is a commit of any size; work with no commit (research, planning, mail)
             counts when you mark its chat done (right-click it). Rework is a guess from commit subjects. Marv's own chats aren't counted yet.
           </p>

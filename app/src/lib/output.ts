@@ -74,7 +74,7 @@ export const MEASURES: Measure[] = [
     label: "your time per change",
     about: "Your minutes (prompts, and the wait before each up to 10 minutes) per commit that stayed on the main branch",
     of: minutesPerChange,
-    text: (v) => (v < 1 ? "<1m" : duration(Math.round(v))),
+    text: (v) => (v === 0 ? "0m" : v < 1 ? "<1m" : duration(Math.round(v))),
   },
   {
     id: "lead",
@@ -127,7 +127,8 @@ export function change(m: Measure, now: OutputNumbers, before: OutputNumbers): {
     if (pts === 0) return { text: "same", better: true };
     return { text: `${pts < 0 ? "▼" : "▲"} ${Math.abs(pts)} pts`, better: pts < 0 };
   }
-  if (b === 0) return null;
+  // From nothing: no percent to give, but it's still a comparison.
+  if (b === 0) return a === 0 ? { text: "same", better: true } : { text: "▲ from 0", better: !!m.more };
   const pct = Math.round(((a - b) / b) * 100);
   if (pct === 0) return { text: "same", better: true };
   return { text: `${pct < 0 ? "▼" : "▲"} ${Math.abs(pct)}%`, better: m.more ? pct > 0 : pct < 0 };

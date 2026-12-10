@@ -19,7 +19,8 @@ pub struct WorktreeStatus {
     pub branch: String,
     /// The folder's branch, which Merge merges into (None: the folder isn't on a branch).
     pub into: Option<String>,
-    /// Commits on the chat's branch that the folder's branch doesn't have.
+    /// Commits on the chat's branch that the folder's branch doesn't have; with the folder on no branch, its commits
+    /// since it started (`base`), so Discard still says what it throws away.
     pub commits: usize,
     /// Files changed in the worktree and not committed yet (Merge commits them first).
     pub uncommitted: usize,
@@ -74,9 +75,13 @@ pub fn status(repo: &Path, wt: &ChatWorktree) -> WorktreeStatus {
 fn status_of(repo: &Path, wt: &ChatWorktree, strict: bool) -> Result<WorktreeStatus, String> {
     let into = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok().filter(|b| !b.is_empty());
     let gone = !Path::new(top(wt)).is_dir();
-    let commits = match into.as_deref() {
+    // What the branch is measured against: the folder's branch, or, with the folder on a detached HEAD (no branch to
+    // merge into), where the chat started. Counting nothing there said "Nothing new yet." beside a real commit, and
+    // Discard didn't warn that it would go.
+    let against = into.clone().or_else(|| Some(wt.base.clone()).filter(|b| !b.is_empty()));
+    let commits = match against.as_deref() {
         None => 0,
-        Some(into) => match git(repo, &["rev-list", "--count", &format!("{into}..{}", wt.branch)]) {
+        Some(against) => match git(repo, &["rev-list", "--count", &format!("{against}..{}", wt.branch)]) {
             Ok(n) => n.parse().unwrap_or(0),
             Err(e) if strict => return Err(format!("Couldn't count the commits on {}: {e}", wt.branch)),
             Err(_) => 0,
@@ -94,9 +99,9 @@ fn status_of(repo: &Path, wt: &ChatWorktree, strict: bool) -> Result<WorktreeSta
             Err(_) => {}
         }
     }
-    let mut changed: std::collections::BTreeSet<String> = into
+    let mut changed: std::collections::BTreeSet<String> = against
         .as_deref()
-        .and_then(|into| git(repo, &["diff", "--name-only", &format!("{into}...{}", wt.branch)]).ok())
+        .and_then(|against| git(repo, &["diff", "--name-only", &format!("{against}...{}", wt.branch)]).ok())
         .map(|s| s.lines().map(str::to_string).collect())
         .unwrap_or_default();
     changed.extend(worktree_status.lines().filter_map(|l| l.get(3..)).map(str::to_string));
@@ -426,6 +431,21 @@ mod tests {
         assert_eq!(remove_if_clean(&repo, &wt), Cleanup::Removed, "its commit is on another branch");
         assert!(!dir.exists() && git(&repo, &["rev-parse", "--verify", "marv/task-1a2b"]).is_err());
         assert_eq!(git(&repo, &["rev-parse", "other-worker"]).unwrap(), commit, "the other branch keeps the commit");
+    }
+
+    /// With the folder on a detached HEAD there's no branch to merge into, but the chat's commits still count (from
+    /// where it started), so the popup and Discard's question say what it holds.
+    #[test]
+    fn a_detached_folders_worktree_still_counts_its_commits() {
+        let (_tmp, repo, mut wt) = repo_and_worktree("wt-detached");
+        wt.base = git(&repo, &["rev-parse", "--short", "HEAD"]).unwrap();
+        let dir = Path::new(&wt.dir);
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        run(dir, &["add", "."]);
+        run(dir, &["commit", "-qm", "b"]);
+        run(&repo, &["checkout", "-q", "--detach"]);
+        let s = status(&repo, &wt);
+        assert_eq!((s.into, s.commits, s.files), (None, 1, 1));
     }
 
     /// A worktree nothing was done in goes with its chat.

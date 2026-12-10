@@ -29,7 +29,7 @@ test("fewer minutes per change is better; rework moves in points", () => {
   const minutes = measure("minutes");
   assert.deepEqual(change(minutes, n({ yourMinutes: 69, changes: 10 }), n({ yourMinutes: 100, changes: 10 })), { text: "▼ 31%", better: true });
   assert.deepEqual(change(minutes, n({ yourMinutes: 120, changes: 10 }), n({ yourMinutes: 100, changes: 10 })), { text: "▲ 20%", better: false });
-  assert.equal(change(minutes, n({ yourMinutes: 10, changes: 1 }), n()), null, "nothing before to compare with");
+  assert.equal(change(minutes, n({ yourMinutes: 10, changes: 1 }), n()), null, "no change before: no per-change number");
   assert.deepEqual(change(measure("rework"), n({ commits: 50, reworked: 4 }), n({ commits: 50, reworked: 3 })), { text: "▲ 2 pts", better: false });
 });
 
@@ -48,6 +48,9 @@ test("the days before are compared only when the histories reach back to them", 
   assert.equal(canCompare({ historyFromMs: null, previousSinceMs: 10 * day }), false);
 });
 
-test("more chats done is better", () => {
+test("more chats done is better, from none too", () => {
   assert.deepEqual(change(measure("done"), n({ done: 6 }), n({ done: 4 })), { text: "▲ 50%", better: true });
+  assert.deepEqual(change(measure("done"), n({ done: 2 }), n()), { text: "▲ from 0", better: true });
+  assert.deepEqual(change(measure("done"), n(), n()), { text: "same", better: true });
+  assert.equal(measure("minutes").text(0), "0m");
 });

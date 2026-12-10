@@ -1312,6 +1312,9 @@ function BranchChip({ chatId, onGone }: { chatId: string; onGone?: () => void })
                     ? "Nothing new yet."
                     : `${plural(status.commits, "commit")}, ${plural(status.uncommitted, "uncommitted change")} · ${plural(status.files, "file")} changed`}
               </p>
+              {!status.gone && !status.into && (
+                <p className="notice small">The folder isn't on a branch (a detached HEAD): check out a branch there to merge into it.</p>
+              )}
               {status.folderChanges > 0 && (
                 <p className="notice small">The folder has {plural(status.folderChanges, "uncommitted change")} of its own: commit or stash them to merge.</p>
               )}

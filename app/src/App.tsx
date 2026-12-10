@@ -37,7 +37,7 @@ import { applyTheme, storedTheme } from "./lib/theme";
 import { say } from "./lib/dialog";
 import { brainSkipped } from "./lib/setup";
 import { MAC } from "./lib/platform";
-import { autoArchiveDays, staleChats } from "./lib/chatlist";
+import { autoArchiveDays, staleChats, unstamped } from "./lib/chatlist";
 import { QuickSwitch } from "./components/QuickSwitch";
 
 const SETTINGS_KEY = "marv-settings";
@@ -251,16 +251,35 @@ function Desktop() {
   // Every chat (the sidebar shows the space's; Home and "needs an answer" any space's).
   // `chatsLoaded`: the list came from the backend (a failed fetch shows none, which isn't "every chat is gone").
   const chatsLoaded = useRef(false);
+  // A chat with no last-used stamp yet (made before stamps, or this window's storage cleared) is stamped as it's
+  // listed, so auto-archive counts its idle days from now, not from when it was made.
+  const stampUnseen = useCallback((list: ChatRecord[]) => {
+    const now = Math.floor(Date.now() / 1000);
+    setTouched((prev) => {
+      const fresh = unstamped(list, prev);
+      if (fresh.length === 0) return prev;
+      const next = { ...prev, ...Object.fromEntries(fresh.map((c) => [c.id, now])) };
+      keep("marv-chat-touched", next);
+      return next;
+    });
+  }, []);
   const refreshChats = useCallback(() => {
     desktop.chats().then(
-      (list) => ((chatsLoaded.current = true), setChats(list)),
+      (list) => ((chatsLoaded.current = true), setChats(list), stampUnseen(list)),
       () => ((chatsLoaded.current = false), setChats([])),
     );
-  }, []);
+  }, [stampUnseen]);
   const waitingIds = live.filter((c) => c.waiting > 0).map((c) => c.id).join(",");
   useEffect(() => {
     if (info?.root) refreshChats();
   }, [info?.root, refreshChats, waitingIds]);
+  // And every 30 s: a chat Marv or a team deleted (or one added outside this window) changes nothing else the page
+  // watches, so it stayed listed, and open, polling a chat that was gone.
+  useEffect(() => {
+    if (!info?.root) return;
+    const timer = setInterval(refreshChats, 30_000);
+    return () => clearInterval(timer);
+  }, [info?.root, refreshChats]);
 
   // The open chat vanished (deleted here, by Marv or a team): its view would be dead. Only a chat the list has shown
   // once can vanish, so a chat just created (the list refreshes a moment later) isn't dropped.
@@ -558,6 +577,9 @@ function Desktop() {
   jump.current = jumpTo;
   const openChat = (id: string) => {
     const target = chats.find((c) => c.id === id);
+    // Opened from ctrl+K or a notification, an archived chat comes back, the open one too (the effect below only sees
+    // a change of chat).
+    if (target?.archived) void desktop.archiveChat(id, false).then(refreshChats, () => {});
     if (target) jumpTo(target);
     else
       desktop.chats().then((list) => {
@@ -693,7 +715,7 @@ function Desktop() {
 
   return (
     <div className="frame">
-      {switching && <QuickSwitch chats={chats} live={live} touched={touched} onOpen={(c) => (setSwitching(false), openChat(c.id))} onClose={() => setSwitching(false)} />}
+      {switching && <QuickSwitch chats={chats} live={live} touched={touched} home={info?.home} onOpen={(c) => (setSwitching(false), openChat(c.id))} onClose={() => setSwitching(false)} />}
       <PlacesBar place={place} onPlace={setPlace} needs={needs.length} todayUsd={usage ? usage.todayUsd : null} />
       {gitMissing && (
         <div className="act-away" role="status">
