@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { PROFILE_EVENT, keepOutput } from "../lib/profile";
 import { desktop } from "../lib/backend";
 import { duration } from "../lib/format";
 import { harnessTitle } from "../lib/harness";
@@ -129,7 +130,7 @@ function OutputTable({ rows, kind }: { rows: OutputRow[]; kind: "project" | "age
  * Output ([`output.rs`]): what the agents' work came to, beside the same number of days before, from the agents'
  * histories and git. Four lower-is-better measures (your time per accepted change, lead time, the share reworked and
  * the cost per change) and the chats you marked done. By project and by agent under them. On this computer only, like the rest of
- * Activity.
+ * Activity, unless the person keeps Output in their account: then the account's days fill what the histories don't reach.
  */
 export function OutputPanel({ folders, roots }: { folders: string[]; roots: string[] }) {
   const [days, setDays] = useState(30);
@@ -139,19 +140,26 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
   const view = loaded?.days === days ? loaded.view : null;
   const [error, setError] = useState<string | null>(null);
   const [by, setBy] = useState<"project" | "agent">("project");
+  // Keep Output in my account (Settings › Plan & account), here or from another computer.
+  const [keep, setKeep] = useState(keepOutput);
+  useEffect(() => {
+    const changed = () => setKeep(keepOutput());
+    window.addEventListener(PROFILE_EVENT, changed);
+    return () => window.removeEventListener(PROFILE_EVENT, changed);
+  }, []);
   const key = JSON.stringify([folders, roots]);
   useEffect(() => {
     let live = true;
     const [f, r] = JSON.parse(key) as [string[], string[]];
     const load = () =>
-      desktop.projectOutput(days, f, r).then(
+      desktop.projectOutput(days, f, r, keep).then(
         (v) => live && (setLoaded({ days, view: v }), setError(null)),
         (e) => live && setError(String(e)),
       );
     void load();
     const timer = setInterval(load, 5 * 60_000);
     return () => ((live = false), clearInterval(timer));
-  }, [days, key]);
+  }, [days, key, keep]);
   const rows = view ? (by === "project" ? view.projects : view.agents) : [];
   return (
     <div className="act-section output">
@@ -191,6 +199,7 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
             <p className="muted output-sum">
               No comparison: the agents' histories start {dayText(view.historyFromMs)}, after the {days} days before began (Claude Code deletes chats after 30
               days unless <code>cleanupPeriodDays</code> is set higher in its settings).
+              {!keep && " Signed in, turn on Keep Output in Settings › Plan & account to keep each day from now on."}
             </p>
           )}
           <div className="work-controls">
@@ -210,6 +219,7 @@ export function OutputPanel({ folders, roots }: { folders: string[]; roots: stri
           <p className="muted output-note">
             Measured against your own past, not a guess at the time by hand. A change is a commit of any size; work with no commit (research, planning, mail)
             counts when you mark its chat done (right-click it). Rework is a guess from commit subjects. Marv's own chats aren't counted yet.
+            {keep ? " Each finished day is kept in your account (Settings › Plan & account lists and deletes them)." : ""}
           </p>
         </>
       )}

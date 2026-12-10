@@ -4211,6 +4211,50 @@ button.space {
   background: var(--bg-2);
 }
 
+/* Settings › Plan & account: what the account keeps (sync, Output's days) and deleting it. */
+.account-data {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.account-data .sign-in-updates {
+  align-items: flex-start;
+  margin-top: 0;
+  line-height: 1.45;
+}
+.account-data .sign-in-updates input {
+  margin-top: 3px;
+}
+.account-data > .btn {
+  align-self: flex-start;
+}
+.account-kept {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r-lg);
+  max-height: 240px;
+  overflow-y: auto;
+}
+.account-kept li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.account-kept li + li {
+  border-top: 1px solid var(--ui-2);
+}
+.account-kept .grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .plan-head {
   display: flex;
   flex-wrap: wrap;

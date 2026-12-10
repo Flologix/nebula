@@ -27,13 +27,18 @@
 //! - **Done** is the chats the person marked done, by when: a result with or without a commit (research, mail, a
 //!   plan), in any folder and with any agent, Marv's and Home chats too (Home a row of its own, key `""`).
 //!
-//! Marv's own chats aren't counted yet (`work` says why). Read-only and private, like `work`: nothing here leaves
-//! the computer or reaches a model.
+//! - **Kept days** ([`KeptDay`]): signed in, with "Keep Output in my account" on, each finished day's numbers (the
+//!   day's total, each project's under its folder's name, each agent's) go to the person's account, so a window the
+//!   histories no longer reach is counted from those days instead: a day the account has wins over the histories only
+//!   where the histories don't cover it. No paths, prompts or code: numbers and folder names.
+//!
+//! Marv's own chats aren't counted yet (`work` says why). Read-only and private, like `work`: nothing here reaches a
+//! model, and nothing leaves the computer unless the person keeps Output in their account.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agent_usage::{self, DAY_MS, Request};
 use crate::work::{self, Event, GENERATED_LINES, SLOT_MS, generated, project_of};
@@ -134,8 +139,8 @@ fn git_log(repo: &Path, since_ms: u64) -> Result<Vec<Commit>, String> {
 }
 
 /// One window's numbers, for everything or one project or agent.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Numbers {
     /// Commits that stayed: not reverts, not reverted.
     pub changes: u64,
@@ -154,6 +159,88 @@ pub struct Numbers {
     pub chats_without_commit: u64,
     /// Chats the person marked done.
     pub done: u64,
+}
+
+impl Numbers {
+    /// Disjoint stretches' numbers as one: counts add up; the lead time is the median of the stretches' medians,
+    /// weighted by their changes (each stretch's own leads aren't kept).
+    pub fn combine(parts: &[Numbers]) -> Numbers {
+        let mut n = Numbers::default();
+        let mut leads: Vec<(u64, u64)> = Vec::new();
+        for p in parts {
+            n.changes += p.changes;
+            n.commits += p.commits;
+            n.reworked += p.reworked;
+            n.your_minutes += p.your_minutes;
+            n.agent_minutes += p.agent_minutes;
+            n.usd_micros += p.usd_micros;
+            n.partly_priced |= p.partly_priced;
+            n.chats += p.chats;
+            n.chats_without_commit += p.chats_without_commit;
+            n.done += p.done;
+            if let Some(lead) = p.lead_ms {
+                leads.push((lead, p.changes.max(1)));
+            }
+        }
+        leads.sort_unstable();
+        let half = leads.iter().map(|(_, w)| w).sum::<u64>().div_ceil(2);
+        let mut seen = 0;
+        n.lead_ms = leads
+            .iter()
+            .find(|(_, w)| {
+                seen += w;
+                seen >= half
+            })
+            .map(|(lead, _)| *lead);
+        n
+    }
+}
+
+/// A day's numbers as the person's account keeps them: their own date, and `""` (the day's total),
+/// `project:<folder name>` or `agent:<agent>` ([`BY_HAND`] for commits matched to no chat).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeptDay {
+    pub day: String,
+    pub key: String,
+    pub numbers: Numbers,
+}
+
+/// The kept agent key for commits matched to no chat (an agent row's `""`).
+pub const BY_HAND: &str = "by hand";
+
+/// A project's name as the account keeps it: its folder's name, "Home" for Home's row.
+pub fn project_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| "Home".to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `YYYY-MM-DD` for a day count since 1970-01-01 (Howard Hinnant's `civil_from_days`).
+pub fn civil_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The day count since 1970-01-01 of `YYYY-MM-DD` (Howard Hinnant's `days_from_civil`); None if it isn't one.
+pub fn civil_days(date: &str) -> Option<i64> {
+    let mut parts = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 /// A chat the person marked done: its folder, its agent and when.
@@ -192,6 +279,9 @@ pub struct OutputView {
     pub projects: Vec<OutputRow>,
     pub agents: Vec<OutputRow>,
     pub problems: Vec<String>,
+    /// The finished days from [`Span::keep_from_ms`] on, for the account to keep (the caller sends them).
+    #[serde(skip)]
+    pub to_keep: Vec<KeptDay>,
 }
 
 /// A chat's prompts and its commits, in one project.
@@ -410,12 +500,20 @@ impl Data {
     }
 }
 
-/// The window: `days` days from `since_ms` to `now_ms`.
-#[derive(Debug, Clone, Copy)]
-pub struct Span {
+/// The window: `days` days from `since_ms` (a midnight of the person's) to `now_ms`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Span<'a> {
     pub since_ms: u64,
     pub now_ms: u64,
     pub days: u64,
+    /// The person's time zone, ms east of UTC: their dates for the kept days.
+    pub offset_ms: i64,
+    /// The oldest history file's last change: the histories reach back at least that far, whatever was read.
+    pub oldest_file_ms: Option<u64>,
+    /// Count the finished days from this midnight on for the account to keep ([`OutputView::to_keep`]).
+    pub keep_from_ms: Option<u64>,
+    /// The days the account keeps, for what the histories don't reach.
+    pub kept: &'a [KeptDay],
 }
 
 /// The output of the window, beside as many days before it.
@@ -428,20 +526,55 @@ pub fn total(
     home: &Path,
     span: Span,
 ) -> OutputView {
-    let Span { since_ms, now_ms, days } = span;
+    let Span { since_ms, now_ms, days, offset_ms, oldest_file_ms, keep_from_ms, kept } = span;
     let data = Data::new(events, requests, done, logs, roots, home);
     let previous_since_ms = since_ms.saturating_sub(days * DAY_MS);
     let to = now_ms + 1;
     let step_days = if days <= 14 { 1 } else { 7 };
+    // How far back the histories go, and the first midnight from which a whole day is in them.
+    let covered_from = match (data.history_from_ms, oldest_file_ms) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let midnight = |date: &str| civil_days(date).map(|d| (d * DAY_MS as i64 - offset_ms).max(0) as u64);
+    let whole_from = covered_from.map_or(u64::MAX, |c| since_ms - since_ms.saturating_sub(c).div_ceil(DAY_MS) * DAY_MS);
+    // The kept days the histories don't cover, by their midnight.
+    let kept: Vec<(u64, &KeptDay)> =
+        kept.iter().filter_map(|k| Some((midnight(&k.day)?, k))).filter(|(at, _)| *at < whole_from).collect();
+    let kept_days: HashSet<u64> = kept.iter().filter(|(_, k)| k.key.is_empty()).map(|(at, _)| *at).collect();
+    let names: Vec<String> = data.projects.iter().map(|p| project_name(p)).collect();
+    // `[from, to)`'s numbers for `keep` (the histories) and `key` (the kept days): each day the account has and the
+    // histories don't cover from the kept day, the rest from the histories, in runs.
+    let window = |from: u64, to: u64, keep: &dyn Fn(usize, &str) -> bool, key: &str| -> Numbers {
+        let mut parts = Vec::new();
+        let mut run = from;
+        let mut day = from;
+        while day < to {
+            let next = (day + DAY_MS).min(to);
+            if kept_days.contains(&day) {
+                if run < day {
+                    parts.push(data.numbers(run, day, keep));
+                }
+                parts.extend(kept.iter().filter(|(at, k)| *at == day && k.key == key).map(|(_, k)| k.numbers.clone()));
+                run = next;
+            }
+            day = next;
+        }
+        if run < to {
+            parts.push(data.numbers(run, to, keep));
+        }
+        Numbers::combine(&parts)
+    };
     let trend = (0..days.div_ceil(step_days))
         .map(|i| since_ms + i * step_days * DAY_MS)
-        .map(|from| data.numbers(from, (from + step_days * DAY_MS).min(to), |_, _| true))
+        .map(|from| window(from, (from + step_days * DAY_MS).min(to), &|_, _| true, ""))
         .collect();
     let has_work = |n: &Numbers| n.commits > 0 || n.your_minutes > 0 || n.chats > 0 || n.done > 0;
     let mut projects: Vec<OutputRow> = (0..data.projects.len())
         .map(|p| {
-            let now = data.numbers(since_ms, to, |q, _| q == p);
-            let before = data.numbers(previous_since_ms, since_ms, |q, _| q == p);
+            let key = format!("project:{}", names[p]);
+            let now = window(since_ms, to, &|q, _| q == p, &key);
+            let before = window(previous_since_ms, since_ms, &|q, _| q == p, &key);
             // The agents at work in it in the window, not those only read for the window before.
             let in_window = |at: u64| at >= since_ms && at < to;
             let with: BTreeSet<&str> = data
@@ -456,21 +589,20 @@ pub fn total(
             let key = data.projects[p].to_string_lossy().into_owned();
             OutputRow { key, with: with.into_iter().map(str::to_string).collect(), now, before }
         })
-        .filter(|r| has_work(&r.now))
         .collect();
-    projects.sort_by(|a, b| b.now.changes.cmp(&a.now.changes).then(b.now.your_minutes.cmp(&a.now.your_minutes)));
-    let agents: BTreeSet<&str> = data
+    let agent_names: BTreeSet<&str> = data
         .chats
         .iter()
         .map(|c| c.agent)
         .chain(data.done.iter().map(|(_, a, _)| *a))
         .chain(data.commits.iter().filter(|c| c.agent.is_empty()).map(|_| ""))
         .collect();
-    let mut agents: Vec<OutputRow> = agents
-        .into_iter()
-        .map(|a| {
-            let now = data.numbers(since_ms, to, |_, b| b == a);
-            let before = data.numbers(previous_since_ms, since_ms, |_, b| b == a);
+    let mut agents: Vec<OutputRow> = agent_names
+        .iter()
+        .map(|&a| {
+            let key = format!("agent:{}", if a.is_empty() { BY_HAND } else { a });
+            let now = window(since_ms, to, &|_, b| b == a, &key);
+            let before = window(previous_since_ms, since_ms, &|_, b| b == a, &key);
             let with: BTreeSet<String> = data
                 .commits
                 .iter()
@@ -479,38 +611,75 @@ pub fn total(
                 .collect();
             OutputRow { key: a.to_string(), with: with.into_iter().collect(), now, before }
         })
-        .filter(|r| has_work(&r.now))
         .collect();
-    agents.sort_by(|a, b| b.now.changes.cmp(&a.now.changes).then(b.now.your_minutes.cmp(&a.now.your_minutes)));
+    // Projects and agents only the kept days know (worked on before the histories' start): their rows, by name.
+    let kept_only = |prefix: &str, known: &dyn Fn(&str) -> bool| -> BTreeSet<String> {
+        kept.iter().filter_map(|(_, k)| k.key.strip_prefix(prefix)).filter(|n| !known(n)).map(str::to_string).collect()
+    };
+    for name in kept_only("project:", &|n| names.iter().any(|m| m == n)) {
+        let key = format!("project:{name}");
+        let (now, before) = (window(since_ms, to, &|_, _| false, &key), window(previous_since_ms, since_ms, &|_, _| false, &key));
+        projects.push(OutputRow { key: name, with: Vec::new(), now, before });
+    }
+    for name in kept_only("agent:", &|n| agent_names.iter().any(|a| *a == n || (a.is_empty() && n == BY_HAND))) {
+        let key = format!("agent:{name}");
+        let (now, before) = (window(since_ms, to, &|_, _| false, &key), window(previous_since_ms, since_ms, &|_, _| false, &key));
+        agents.push(OutputRow { key: name, with: Vec::new(), now, before });
+    }
+    for rows in [&mut projects, &mut agents] {
+        rows.retain(|r| has_work(&r.now));
+        rows.sort_by(|a, b| b.now.changes.cmp(&a.now.changes).then(b.now.your_minutes.cmp(&a.now.your_minutes)));
+    }
+    // The finished days for the account: each whole day in the histories from `keep_from_ms`, its total, each
+    // project's (one row per name) and each agent's, where there was work.
+    let today = to - 1 - (to - 1 - since_ms) % DAY_MS;
+    let mut to_keep = Vec::new();
+    if let Some(keep_from) = keep_from_ms {
+        let mut day = keep_from.max(whole_from).max(previous_since_ms);
+        while day < today {
+            let date = civil_date(((day as i64 + offset_ms) / DAY_MS as i64).max(0));
+            let mut push = |key: String, n: Numbers| {
+                if has_work(&n) || key.is_empty() {
+                    to_keep.push(KeptDay { day: date.clone(), key, numbers: n });
+                }
+            };
+            push(String::new(), data.numbers(day, day + DAY_MS, |_, _| true));
+            for name in names.iter().collect::<BTreeSet<_>>() {
+                push(format!("project:{name}"), data.numbers(day, day + DAY_MS, |q, _| names[q] == *name));
+            }
+            for &a in &agent_names {
+                push(format!("agent:{}", if a.is_empty() { BY_HAND } else { a }), data.numbers(day, day + DAY_MS, |_, b| b == a));
+            }
+            day += DAY_MS;
+        }
+    }
+    // The comparison may go back as far as the histories or the kept days do.
+    let history_from_ms = match (covered_from, kept.iter().map(|(at, _)| *at).min()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     OutputView {
         since_ms,
         previous_since_ms,
-        now: data.numbers(since_ms, to, |_, _| true),
-        before: data.numbers(previous_since_ms, since_ms, |_, _| true),
+        now: window(since_ms, to, &|_, _| true, ""),
+        before: window(previous_since_ms, since_ms, &|_, _| true, ""),
         step_days,
         trend,
-        history_from_ms: data.history_from_ms,
+        history_from_ms,
         projects,
         agents,
         problems: Vec::new(),
+        to_keep,
     }
 }
 
 /// The output of the last `days` days (today included, in the person's time), beside the days before, from the
 /// histories in `home` and the projects' git logs. `folders` (the person's chats') are read even with no history.
 /// `done` are the chats the person marked done.
-pub fn read(
-    home: &Path,
-    days: u64,
-    now_ms: u64,
-    offset_ms: i64,
-    folders: &[String],
-    roots: &[String],
-    done: &[Done],
-) -> OutputView {
+pub fn read(home: &Path, window: Window, folders: &[String], roots: &[String], done: &[Done], keeping: Keeping) -> OutputView {
+    let Window { days, now_ms, offset_ms } = window;
     let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
-    let local_today = (now_ms as i64 + offset_ms).max(0) as u64 / DAY_MS;
-    let since_ms = ((local_today.saturating_sub(days.saturating_sub(1)) * DAY_MS) as i64 - offset_ms).max(0) as u64;
+    let since_ms = window_start(now_ms, offset_ms, days);
     // The window before too, and a day more: a chat's first prompt, a commit a fix reworks.
     let read_from = since_ms.saturating_sub((days + 1) * DAY_MS);
     let (events, mut problems) = work::events(home, read_from);
@@ -531,17 +700,35 @@ pub fn read(
         }
     }
     let events = events.into_iter().filter(|e| e.at_ms >= read_from).collect();
-    let mut view = total(events, requests, done, &logs, &roots, home, Span { since_ms, now_ms, days });
     // The events read start only a day before the window before, whatever the histories hold: how far back they go is
     // the oldest history file's (a file's last change is after its first line, so this errs late, never early).
-    let oldest_file =
+    let oldest_file_ms =
         agent_usage::history_files(home, 0).iter().map(|(_, p)| agent_usage::modified_ms(p)).filter(|ms| *ms > 0).min();
-    view.history_from_ms = match (view.history_from_ms, oldest_file) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
+    let span = Span { since_ms, now_ms, days, offset_ms, oldest_file_ms, keep_from_ms: keeping.from_ms, kept: keeping.kept };
+    let mut view = total(events, requests, done, &logs, &roots, home, span);
     view.problems = problems;
     view
+}
+
+/// The last `days` days to `now_ms`, in the person's time zone (ms east of UTC).
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    pub days: u64,
+    pub now_ms: u64,
+    pub offset_ms: i64,
+}
+
+/// The account's side of a read: the kept days it has for the windows, and from when to count days for it to keep.
+#[derive(Default, Clone, Copy)]
+pub struct Keeping<'a> {
+    pub kept: &'a [KeptDay],
+    pub from_ms: Option<u64>,
+}
+
+/// The midnight (the person's) that starts the last `days` days, today included.
+pub fn window_start(now_ms: u64, offset_ms: i64, days: u64) -> u64 {
+    let local_today = (now_ms as i64 + offset_ms).max(0) as u64 / DAY_MS;
+    ((local_today.saturating_sub(days.saturating_sub(1)) * DAY_MS) as i64 - offset_ms).max(0) as u64
 }
 
 #[cfg(test)]
@@ -632,7 +819,7 @@ mod tests {
             &logs,
             &[],
             home,
-            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 4 * 3_600_000, days: 1 },
+            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 4 * 3_600_000, days: 1, ..Span::default() },
         );
         let n = &view.now;
         // 1 + (3 + 1) + (10 + 1) minutes of s1, and s2's 1.
@@ -668,7 +855,7 @@ mod tests {
             &logs,
             &[],
             home,
-            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 6 * 3_600_000, days: 7 },
+            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 6 * 3_600_000, days: 7, ..Span::default() },
         );
         assert_eq!(view.now.changes, 1);
         let by_hand = view.agents.iter().find(|a| a.key.is_empty()).unwrap();
@@ -695,7 +882,7 @@ mod tests {
             &logs,
             &[],
             home,
-            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 6 * 3_600_000, days: 1 },
+            Span { since_ms: 20_000 * DAY_MS, now_ms: t + 6 * 3_600_000, days: 1, ..Span::default() },
         );
         assert_eq!(view.now.changes, 1, "the agent's own account's commit, in its chat; not upstream's");
     }
@@ -714,7 +901,7 @@ mod tests {
             // Before the window: not counted.
             Done { folder: home.to_string_lossy().into(), agent: "claude-code", at_ms: t - 2 * DAY_MS },
         ];
-        let span = Span { since_ms: 20_000 * DAY_MS, now_ms: t + 60_000, days: 1 };
+        let span = Span { since_ms: 20_000 * DAY_MS, now_ms: t + 60_000, days: 1, ..Span::default() };
         let view = total(Vec::new(), Vec::new(), &done, &HashMap::new(), &[], home, span);
         assert_eq!(view.now.done, 2);
         let rows: Vec<_> = view.projects.iter().map(|p| (p.key.clone(), p.now.done)).collect();
@@ -737,7 +924,7 @@ mod tests {
             handmade.clone(),
             vec![commit("c1", t, "Notes", &["a.md"]), commit("c2", t + 1000, "More", &["b.md"])],
         )]);
-        let span = Span { since_ms: 20_000 * DAY_MS, now_ms: t + 60_000, days: 1 };
+        let span = Span { since_ms: 20_000 * DAY_MS, now_ms: t + 60_000, days: 1, ..Span::default() };
         let view = total(Vec::new(), Vec::new(), &[], &logs, &[], home, span);
         assert_eq!(view.now.changes, 2);
         assert_eq!(
@@ -757,9 +944,87 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         let t = 20_000 * DAY_MS;
         let events = vec![ev(t, &a, true, "s1", "codex"), ev(t + 1000, &b, true, "s2", "claude-code")];
-        let view = total(events, Vec::new(), &[], &HashMap::new(), &[], home, Span { since_ms: t, now_ms: t + 60_000, days: 1 });
+        let view = total(
+            events,
+            Vec::new(),
+            &[],
+            &HashMap::new(),
+            &[],
+            home,
+            Span { since_ms: t, now_ms: t + 60_000, days: 1, ..Span::default() },
+        );
         assert_eq!(view.now.your_minutes, 1);
         assert_eq!(view.projects.iter().map(|p| p.now.your_minutes).sum::<u64>(), 2, "each project's own minute");
+    }
+
+    #[test]
+    fn stretches_combine_and_dates_round_trip() {
+        let n = |changes, lead| Numbers { changes, commits: changes, your_minutes: 10, lead_ms: lead, ..Numbers::default() };
+        let c = Numbers::combine(&[n(1, Some(100)), n(3, Some(500)), n(0, None)]);
+        assert_eq!((c.changes, c.your_minutes), (4, 30));
+        assert_eq!(c.lead_ms, Some(500), "weighted by changes: three of the four changes took 500");
+        assert_eq!(Numbers::combine(&[]), Numbers::default());
+        for (days, date) in [(0, "1970-01-01"), (20_000, "2024-10-04"), (20_797, "2026-12-10"), (19_782, "2024-02-29")] {
+            assert_eq!((civil_date(days), civil_days(date)), (date.to_string(), Some(days)));
+        }
+        assert_eq!(civil_days("2026-13-01"), None);
+        assert_eq!(project_name(Path::new("/home/me/Projects/nebula")), "nebula");
+        assert_eq!(project_name(Path::new("")), "Home");
+    }
+
+    /// A window the histories no longer reach is counted from the account's kept days; the finished days the histories
+    /// cover are listed for the account to keep, each project once by its folder's name, with an agent's and the total.
+    #[test]
+    fn kept_days_fill_what_the_histories_dont_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let app = home.join("app");
+        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let since = 20_007 * DAY_MS;
+        // The histories start on the window's first day (a prompt and an agent's reply 5 minutes later), and a commit.
+        let t = since + 3_600_000;
+        let events = vec![ev(t, &app, true, "s1", "codex"), ev(t + 300_000, &app, false, "s1", "codex")];
+        let logs = HashMap::from([(app.clone(), vec![commit("c1", t + 600_000, "Add it", &["a.rs"])])]);
+        let kept_day = |day: &str, key: &str, changes| KeptDay {
+            day: day.into(),
+            key: key.into(),
+            numbers: Numbers { changes, commits: changes, your_minutes: 20, ..Numbers::default() },
+        };
+        // The week before: two days kept, one of them in a project only the account knows now.
+        let kept = [
+            kept_day(&civil_date(20_001), "", 2),
+            kept_day(&civil_date(20_001), "project:app", 2),
+            kept_day(&civil_date(20_002), "", 3),
+            kept_day(&civil_date(20_002), "project:old", 3),
+            kept_day(&civil_date(20_002), "agent:codex", 3),
+            // Inside what the histories cover: the histories win.
+            kept_day(&civil_date(20_007), "", 99),
+        ];
+        let span = Span {
+            since_ms: since,
+            now_ms: since + 2 * DAY_MS + 60_000,
+            days: 7,
+            keep_from_ms: Some(0),
+            kept: &kept,
+            ..Span::default()
+        };
+        let view = total(events, Vec::new(), &[], &logs, &[], home, span);
+        assert_eq!((view.before.changes, view.before.your_minutes), (5, 40), "the kept days, the week before");
+        assert_eq!(view.now.changes, 1, "the histories' own day, not the 99 kept for it");
+        assert_eq!(view.history_from_ms, Some(20_001 * DAY_MS), "the comparison reaches as far back as the kept days");
+        let before = |rows: &[OutputRow], key: &str| rows.iter().find(|r| r.key == key).map(|r| r.before.changes);
+        assert_eq!(before(&view.projects, &app.to_string_lossy()), Some(2));
+        assert_eq!(before(&view.agents, "codex"), Some(3));
+        assert!(view.projects.iter().all(|r| r.key != "old"), "a project with nothing this week isn't listed");
+
+        // The finished days in the histories: the window's first two (today isn't finished), each with its total.
+        let days: Vec<(&str, &str, u64)> =
+            view.to_keep.iter().map(|k| (k.day.as_str(), k.key.as_str(), k.numbers.changes)).collect();
+        let (d0, d1) = (civil_date(20_007), civil_date(20_008));
+        assert_eq!(
+            days,
+            [(d0.as_str(), "", 1), (d0.as_str(), "project:app", 1), (d0.as_str(), "agent:codex", 1), (d1.as_str(), "", 0)]
+        );
     }
 
     /// This computer's real month, for a look by hand: `cargo test -p marv-desktop output:: -- --ignored --nocapture`.
@@ -773,7 +1038,14 @@ mod tests {
         let (requests, _) = agent_usage::requests(&home, now - 61 * DAY_MS);
         println!("{} events and {} requests read in {:?}", events.len(), requests.len(), started.elapsed());
         let started = std::time::Instant::now();
-        let view = read(&home, 30, now, 0, &[], &["/home/flologix/Projects".into()], &[]);
+        let view = read(
+            &home,
+            Window { days: 30, now_ms: now, offset_ms: 0 },
+            &[],
+            &["/home/flologix/Projects".into()],
+            &[],
+            Keeping::default(),
+        );
         println!("read in {:?}\nnow {:?}\nbefore {:?}", started.elapsed(), view.now, view.before);
         // `OUTPUT_JSON=<file>` keeps it, to show the panel with real numbers.
         if let Some(file) = std::env::var_os("OUTPUT_JSON") {

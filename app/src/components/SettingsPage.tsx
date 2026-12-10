@@ -19,6 +19,8 @@ import { LINUX } from "../lib/platform";
 import { THEMES, THEME_INFO, type ThemePref, applyTheme, storedTheme } from "../lib/theme";
 import { AUTO_ARCHIVE_CHOICES, autoArchiveDays, setAutoArchiveDays } from "../lib/chatlist";
 import { MarvPlanCard, usePlanStatus } from "./MarvPlan";
+import { AccountData } from "./AccountData";
+import { PROFILE_EVENT, touchProfile } from "../lib/profile";
 import { ModelPicker } from "./ModelPicker";
 import { NebulaMark } from "./NebulaMark";
 import { MAKER, NEBULA_ASCII } from "../lib/brand";
@@ -102,6 +104,12 @@ export function SettingsPage({
   const [budgetUsd, setBudgetUsd] = useState("");
   const [theme, setTheme] = useState<ThemePref>(storedTheme);
   const [archiveDays, setArchiveDays] = useState(autoArchiveDays);
+  // Settings sync may bring another computer's theme and archive days.
+  useEffect(() => {
+    const changed = () => (setTheme(storedTheme()), setArchiveDays(autoArchiveDays()));
+    window.addEventListener(PROFILE_EVENT, changed);
+    return () => window.removeEventListener(PROFILE_EVENT, changed);
+  }, []);
   const [message, setMessage] = useState<{ at: SectionId; text: string; error: boolean } | null>(null);
   const [reports, setReports] = useState<HangReports | null>(null);
   const [version, setVersion] = useState<string | null>(null);
@@ -199,6 +207,7 @@ export function SettingsPage({
           onInfo={onInfo}
           onReloadModels={onReloadModels}
         />
+        {status?.signedIn && !status.revoked && <AccountData />}
       </>
     ),
     harnesses: (
@@ -363,7 +372,7 @@ export function SettingsPage({
             </span>
             <span className="theme-choices" role="radiogroup" aria-label="Theme">
               {THEMES.map((t) => (
-                <button key={t} role="radio" aria-checked={theme === t} className={`theme-choice${theme === t ? " on" : ""}`} onClick={() => (setTheme(t), applyTheme(t))}>
+                <button key={t} role="radio" aria-checked={theme === t} className={`theme-choice${theme === t ? " on" : ""}`} onClick={() => (setTheme(t), applyTheme(t), touchProfile())}>
                   <span className="theme-swatch" style={{ background: THEME_INFO[t].paper }}>
                     <span style={{ background: THEME_INFO[t].ink }} />
                     <span style={{ background: THEME_INFO[t].accent }} />
@@ -380,7 +389,7 @@ export function SettingsPage({
             </span>
             <span className="segmented" role="radiogroup" aria-label="Archive idle chats">
               {AUTO_ARCHIVE_CHOICES.map((d) => (
-                <button key={d} role="radio" aria-checked={archiveDays === d} className={archiveDays === d ? "on" : ""} onClick={() => (setArchiveDays(d), setAutoArchiveDays(d))}>
+                <button key={d} role="radio" aria-checked={archiveDays === d} className={archiveDays === d ? "on" : ""} onClick={() => (setArchiveDays(d), setAutoArchiveDays(d), touchProfile())}>
                   {d === 0 ? "never" : `${d} days`}
                 </button>
               ))}

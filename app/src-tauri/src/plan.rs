@@ -20,6 +20,8 @@ use marv_session::config::{ConfigStore, FileConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::output::KeptDay;
+
 /// The server, unless `MARV_PLAN_URL` names another (tests, a staging site).
 pub const DEFAULT_URL: &str = "https://www.flologixai.com/api/marv-plan";
 
@@ -481,6 +483,46 @@ impl Client {
         self.call(true, "/logout", Some(token), None).await.map(|_| ())
     }
 
+    /// Keeps these days' Output numbers in the account, at most 500 rows a call (the worker's `MAX_UPLOAD_ROWS`).
+    pub async fn keep_output(&self, token: &str, days: &[KeptDay]) -> Result<(), ApiError> {
+        for chunk in days.chunks(500) {
+            self.call(true, "/account/output", Some(token), Some(json!({ "days": chunk }))).await?;
+        }
+        Ok(())
+    }
+
+    /// The account's kept days from `from` ('YYYY-MM-DD') on; those that can't be read are left out.
+    pub async fn kept_output(&self, token: &str, from: &str) -> Result<Vec<KeptDay>, ApiError> {
+        let answer = self.call(false, &format!("/account/output?from={from}"), Some(token), None).await?;
+        let days = answer.get("days").and_then(Value::as_array).cloned().unwrap_or_default();
+        Ok(days.into_iter().filter_map(|d| serde_json::from_value::<KeptDay>(d).ok()).collect())
+    }
+
+    /// Forgets the kept days: one project's (by name), or all of them. How many rows went.
+    pub async fn forget_output(&self, token: &str, project: Option<&str>) -> Result<u64, ApiError> {
+        let body = match project {
+            Some(p) => json!({ "project": p }),
+            None => json!({ "all": true }),
+        };
+        let answer = self.call(true, "/account/output/delete", Some(token), Some(body)).await?;
+        Ok(answer.get("deleted").and_then(Value::as_u64).unwrap_or(0))
+    }
+
+    /// The synced preferences, sent when `put` has some (kept only if newer), and what the account keeps now.
+    pub async fn settings(&self, token: &str, put: Option<(&Value, u64)>) -> Result<SyncedSettings, ApiError> {
+        let answer = match put {
+            Some((settings, changed_at)) => {
+                let body = json!({ "settings": settings, "changedAt": changed_at });
+                self.call(true, "/account/settings", Some(token), Some(body)).await?
+            }
+            None => self.call(false, "/account/settings", Some(token), None).await?,
+        };
+        Ok(SyncedSettings {
+            settings: answer.get("settings").filter(|v| v.is_object()).cloned(),
+            changed_at: answer.get("changedAt").and_then(Value::as_u64),
+        })
+    }
+
     /// The billing portal's address (https only).
     pub async fn portal(&self, token: &str) -> Result<String, ApiError> {
         let answer = self.call(true, "/portal", Some(token), None).await?;
@@ -495,6 +537,14 @@ impl Client {
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the page sees
+
+/// The preferences the account keeps for Settings sync, and when they changed (ms); None: none kept.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedSettings {
+    pub settings: Option<Value>,
+    pub changed_at: Option<u64>,
+}
 
 /// The monthly model allowance (Pro + models). The key itself never reaches the page.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -536,6 +586,9 @@ pub struct PlanStatus {
     pub own_key: bool,
     /// The server answered this time.
     pub online: bool,
+    /// The server refused this computer's token (signed out elsewhere, or revoked): the page offers Sign in again, not
+    /// the account's actions, which would only be refused too. The licence still counts until then.
+    pub revoked: bool,
     pub notice: Option<String>,
     /// Online: whether the person agreed to product emails.
     pub marketing: Option<bool>,
@@ -559,6 +612,7 @@ impl PlanStatus {
             key_in_use: false,
             own_key: false,
             online: false,
+            revoked: false,
             notice: None,
             marketing: None,
         }
@@ -613,6 +667,7 @@ pub fn status_from(file: &PlanFile, me: Option<&Me>, now: u64, key: &[u8], effec
         key_in_use,
         own_key: models.is_some() && effective_key.is_some() && !key_in_use,
         online: me.is_some(),
+        revoked: false,
         notice: None,
         marketing: me.and_then(|m| m.marketing),
     }
@@ -724,6 +779,8 @@ pub fn sign_in_url(base: &str, provider: &str, challenge: &str, state: &str, por
 fn browser_refusal(failure: &str) -> String {
     if failure.contains("(no_verified_email)") {
         "That account has no verified email address. Verify one there, or sign in with your email.".into()
+    } else if failure.contains("(unavailable)") {
+        "Signing in this way isn't set up yet. Sign in with your email instead.".into()
     } else if failure.contains("(cancelled)") || failure.contains("(access_denied)") {
         "Sign-in was cancelled in the browser.".into()
     } else {
@@ -795,6 +852,7 @@ pub async fn status(ctx: &Ctx, online: bool) -> PlanStatus {
         }
         Some(Err(e)) => {
             let mut status = status_from(&file, None, ctx.now, &ctx.public_key, key.as_deref());
+            status.revoked = matches!(e, ApiError::Unauthorized(_));
             status.notice = Some(match e {
                 ApiError::Unauthorized(_) => SIGNED_OUT_THERE.into(),
                 ApiError::Offline => "Offline: showing what this computer knows.".into(),
@@ -851,6 +909,35 @@ pub async fn portal(ctx: &Ctx) -> Result<String, String> {
         ApiError::Unauthorized(_) => SIGNED_OUT_THERE.into(),
         e => e.message(),
     })
+}
+
+/// The account's refusals as the page reads them: a refused token says to sign in again.
+fn account_error(e: ApiError) -> String {
+    match e {
+        ApiError::Unauthorized(_) => SIGNED_OUT_THERE.into(),
+        e => e.message(),
+    }
+}
+
+/// The days the account keeps from `from` ('YYYY-MM-DD') on. Signed out: none.
+pub async fn kept_output(ctx: &Ctx, from: &str) -> Result<Vec<KeptDay>, String> {
+    let Some(file) = read_plan(&ctx.dir) else { return Ok(Vec::new()) };
+    ctx.client().kept_output(&file.token, from).await.map_err(account_error)
+}
+
+pub async fn keep_output(ctx: &Ctx, days: &[KeptDay]) -> Result<(), String> {
+    let file = ctx.token()?;
+    ctx.client().keep_output(&file.token, days).await.map_err(account_error)
+}
+
+pub async fn forget_output(ctx: &Ctx, project: Option<&str>) -> Result<u64, String> {
+    let file = ctx.token()?;
+    ctx.client().forget_output(&file.token, project).await.map_err(account_error)
+}
+
+pub async fn synced_settings(ctx: &Ctx, put: Option<(&Value, u64)>) -> Result<SyncedSettings, String> {
+    let file = ctx.token()?;
+    ctx.client().settings(&file.token, put).await.map_err(account_error)
 }
 
 /// "Use the Marv plan instead": the plan's key into the config file. The caller clears the key pasted here.
@@ -1427,7 +1514,13 @@ mod tests {
         file.token = "f".repeat(64);
         write_plan(dir.path(), &file).unwrap();
         let revoked = Ctx { base: base.clone(), ..gone };
-        assert_eq!(super::status(&revoked, true).await.notice.as_deref(), Some(SIGNED_OUT_THERE));
+        let refused = super::status(&revoked, true).await;
+        assert_eq!((refused.notice.as_deref(), refused.revoked), (Some(SIGNED_OUT_THERE), true));
+        assert_eq!(refused.effective, "founding", "the licence still counts until the person signs in again");
+        // Signing in again replaces the refused token.
+        let (again, _) = login_verify(&revoked, "a@b.co", "123456", "d", false).await.unwrap();
+        assert!(!again.revoked && read_plan(dir.path()).unwrap().token != file.token);
+        write_plan(dir.path(), &file).unwrap();
         assert_eq!(portal(&revoked).await.unwrap_err(), SIGNED_OUT_THERE);
 
         // An expired licence, offline: Free, nothing locked or deleted.
@@ -1436,6 +1529,59 @@ mod tests {
         let expired = super::status(&revoked, false).await;
         assert_eq!((expired.effective.as_str(), expired.licence, expired.signed_in), ("free", "expired", true));
         assert!(read_plan(dir.path()).is_some());
+    }
+
+    /// What Output and Settings sync keep in the account: the routes and bodies the site's worker expects, nothing
+    /// signed out, and a refused token told to sign in again.
+    #[tokio::test]
+    async fn output_days_and_settings_go_to_the_account() {
+        let (base, seen) = stub(Arc::new(|r: &Seen| match (r.method.as_str(), r.path.as_str()) {
+            ("POST", "/login/verify") => (200, json!({ "token": TOKEN }).to_string()),
+            (_, _) if r.auth.as_deref() != Some(&format!("Bearer {TOKEN}")) => (401, r#"{"error":"Sign in again."}"#.into()),
+            ("GET", "/me") => (200, me_json("free", false)),
+            ("POST", "/account/output") => (200, r#"{"kept":1}"#.into()),
+            ("GET", "/account/output?from=2026-12-01") => {
+                (200, r#"{"days":[{"day":"2026-12-01","key":"","numbers":{"changes":2,"leadMs":5}},{"day":"bad"}]}"#.into())
+            }
+            ("POST", "/account/output/delete") => (200, r#"{"deleted":3}"#.into()),
+            ("GET", "/account/settings") => (200, r#"{"settings":null,"changedAt":null}"#.into()),
+            ("POST", "/account/settings") => (200, json!({ "settings": r.body["settings"], "changedAt": 7 }).to_string()),
+            _ => (404, "{}".into()),
+        }))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(dir.path(), &base);
+        assert_eq!(kept_output(&ctx, "2026-12-01").await.unwrap(), Vec::new(), "signed out: none, and nothing asked");
+        assert!(seen.lock().unwrap().is_empty());
+
+        login_verify(&ctx, "a@b.co", "123456", "d", false).await.unwrap();
+        let kept = kept_output(&ctx, "2026-12-01").await.unwrap();
+        assert_eq!(kept.len(), 1, "a row that can't be read is left out");
+        assert_eq!((kept[0].numbers.changes, kept[0].numbers.lead_ms), (2, Some(5)));
+        keep_output(&ctx, &kept).await.unwrap();
+        assert_eq!(forget_output(&ctx, Some("nebula")).await.unwrap(), 3);
+        forget_output(&ctx, None).await.unwrap();
+        assert_eq!(synced_settings(&ctx, None).await.unwrap(), SyncedSettings { settings: None, changed_at: None });
+        let theme = json!({ "theme": "amber" });
+        let synced = synced_settings(&ctx, Some((&theme, 7))).await.unwrap();
+        assert_eq!((synced.settings, synced.changed_at), (Some(theme.clone()), Some(7)));
+        let bodies: Vec<(String, Value)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.starts_with("/account/"))
+            .map(|r| (r.path.clone(), r.body.clone()))
+            .collect();
+        assert_eq!(bodies[0].1["days"][0], json!({ "day": "2026-12-01", "key": "", "numbers": kept[0].numbers }));
+        assert_eq!(bodies[0].1["days"][0]["numbers"]["leadMs"], 5, "the numbers in the worker's camelCase");
+        assert_eq!(bodies[1].1, json!({ "project": "nebula" }));
+        assert_eq!(bodies[2].1, json!({ "all": true }));
+        assert_eq!(bodies[3].1, json!({ "settings": theme, "changedAt": 7 }));
+
+        let mut file = read_plan(dir.path()).unwrap();
+        file.token = "f".repeat(64);
+        write_plan(dir.path(), &file).unwrap();
+        assert_eq!(keep_output(&ctx, &kept).await.unwrap_err(), SIGNED_OUT_THERE);
     }
 
     #[tokio::test]

@@ -263,7 +263,21 @@ export function MarvPlanCard({
           Product emails: news about Marv, now and then
         </label>
       )}
-      {status.signedIn ? (
+      {status.signedIn && status.revoked ? (
+        // The server refused this computer's token: Manage subscription would be refused too, so sign in afresh.
+        signingIn ? (
+          <MarvPlanSignIn onSignedIn={(s) => void signedIn(s)} onCancel={() => onSigningIn(false)} />
+        ) : (
+          <div className="plan-actions">
+            <button className="btn primary" onClick={() => onSigningIn(true)}>
+              Sign in again
+            </button>
+            <button className="btn plain-quiet" disabled={busy} onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </div>
+        )
+      ) : status.signedIn ? (
         <div className="plan-actions">
           {isFree(status) ? (
             <button className="btn primary" onClick={() => void desktop.openUrl(PRICING_URL)}>

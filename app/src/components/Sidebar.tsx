@@ -6,6 +6,7 @@ import { type AgentRow, type AppInfo, type ChatRecord, type Entry, type LiveChat
 import { forget } from "../lib/chat";
 import { forgetTerm } from "./TermView";
 import { folderOrder, splitArchived } from "../lib/chatlist";
+import { PROFILE_EVENT, pinnedFolders, pinnedFirst, setFolderPinned } from "../lib/profile";
 import { HOME_FOLDER, chatTone, goneFolderChats, groupChats, isHomeChat, relUnder } from "../lib/places";
 import { splitByTeam, teamHeader } from "../lib/teams";
 import { Icon } from "./icons";
@@ -117,6 +118,15 @@ export function Sidebar({
   // The open folders as of the last render, for the refresh timer.
   const openKey = useRef("");
   const root = info.root ?? "";
+  // Folders pinned to the top of their list (full paths; Settings sync carries them to another computer).
+  const [pinned, setPinned] = useState(pinnedFolders);
+  useEffect(() => {
+    const changed = () => setPinned(pinnedFolders());
+    window.addEventListener(PROFILE_EVENT, changed);
+    return () => window.removeEventListener(PROFILE_EVENT, changed);
+  }, []);
+  const sep = root.includes("\\") ? "\\" : "/";
+  const pathOf = (rel: string) => (rel ? `${root}${sep}${rel.split("/").join(sep)}` : root);
 
   // Guest agents: terminal Marvs working in a folder of this space, from the kernel's Activity rows.
   useEffect(() => {
@@ -417,7 +427,8 @@ export function Sidebar({
     if (editing?.mode === "new" && editing.parent === rel) {
       out.push(<EditRow key={`new:${rel}`} initial="" onDone={finishEdit} />);
     }
-    for (const entry of (children[rel] ?? []).filter((e) => e.dir)) {
+    const dirs = (children[rel] ?? []).filter((e) => e.dir);
+    for (const entry of pinnedFirst(dirs, (e) => pathOf(join(rel, e.name)), pinned)) {
       out.push(folderNode(join(rel, entry.name), entry.name));
     }
     return out;
@@ -465,6 +476,7 @@ export function Sidebar({
           title={folder === rel ? "New chats start here · double-click to make it the top folder" : "Click: new chats start here · double-click to make it the top folder"}
           onClick={() => onFolder(rel)}
           onDoubleClick={() => !top && onEnter(rel)}
+          onContextMenu={(e) => !top && (e.preventDefault(), setMenu({ folder: rel, name, x: e.clientX, y: e.clientY }))}
         >
           <button
             className={`nav-chevron${folderOpen ? " open" : ""}`}
@@ -480,6 +492,11 @@ export function Sidebar({
             <Icon name={folderOpen ? "folderOpen" : "folder"} size={14} />
           </span>
           <span className="nav-name">{name}</span>
+          {!top && pinned.includes(pathOf(rel)) && (
+            <span className="nav-mark" title="Pinned: first in its folder">
+              <Icon name="pin" size={12} />
+            </span>
+          )}
           {!folderOpen && count > 0 && (
             <span className="nav-count" title={`${count} chat${count === 1 ? "" : "s"} inside`}>
               {tone && <ToneMarv tone={tone} />}
@@ -502,7 +519,7 @@ export function Sidebar({
               // sidebar's edge), and the menu's wide rows are easier to hit than a 20px icon.
               <button
                 className="icon-btn"
-                title="More: new folder, rename, move to trash"
+                title="More: new folder, pin, rename, move to trash"
                 aria-haspopup="menu"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -627,6 +644,9 @@ export function Sidebar({
                 }}
               >
                 <Icon name="folder" size={12} /> New folder inside
+              </button>
+              <button role="menuitem" onClick={() => (setFolderPinned(pathOf(menu.folder), !pinned.includes(pathOf(menu.folder))), setMenu(null))}>
+                <Icon name="pin" size={12} /> {pinned.includes(pathOf(menu.folder)) ? "Unpin" : "Pin to the top"}
               </button>
               <button role="menuitem" onClick={() => (setEditing({ mode: "rename", rel: menu.folder, name: menu.name }), setMenu(null))}>
                 <Icon name="pencil" size={12} /> Rename

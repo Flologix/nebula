@@ -8,6 +8,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ### Added
 
+- Marv desktop: **What signing in keeps for you.** Under Settings › Plan & account, a signed-in Nebula can sync your settings across computers (theme, pinned projects, when idle chats archive; on unless you turn it off) and keep Output in your account (off until you turn it on): each finished day's numbers and project names, never paths, prompts or code, so Output still compares months after the agents delete their chats. The same page lists the days kept by project and deletes one project's or all of them; deleting the account deletes them too, and the account's export includes them.
+
+- Marv desktop: **Pin a project to the top.** Right-click a folder (or its ⋯ menu) and choose Pin to the top: it comes first in its list, in the order you pinned. Settings sync carries the pins to your other computers.
+
 - Marv desktop: **Merge or Discard a worktree chat.** A chat on its own branch shows it in its header (⎇): what it has beside the folder's branch, and two buttons. Merge commits what it left uncommitted, merges its branch into the folder's, then removes its worktree, branch and chat; a merge that conflicts is undone, nothing changed. Discard removes them, its work with them. A new worktree also gets the folder's untracked `.env` files.
 
 - Marv desktop: **Output, on the Activity page.** What the agents' work came to, measured against your own past: your time per change that stayed on the main branch, lead time (from asking to the commit), the share reworked (reverted, or fixed within a day) and the cost per change, each beside the days before with a trend, by project and by agent. A commit belongs to the chat that was working in its project just before it; one far from any chat counts as by hand, and a fork's upstream commits don't count. When the agents' histories don't reach back far enough (Claude Code deletes chats after 30 days), it says so instead of comparing. Read on your computer only, from the agents' histories and git.
@@ -25,6 +29,8 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 - Marv desktop: **A team's Marv may commit.** Marv members start with `--approve git_write`: their git commands that write (commit, branch, merge) run without a card in a terminal nobody watches.
 
 ### Fixed
+
+- Marv desktop: **Signed out elsewhere, Sign in again.** When the server no longer accepts this computer's sign-in, Plan & account offers Sign in again instead of Manage subscription (which the server would refuse too). A Google or GitHub sign-in the server isn't set up for says so at once, instead of waiting five minutes for the browser.
 
 - Marv desktop: **Auto-archive spares chats with no last-used time yet** (last used in 1.0.4 or earlier): their idle days start counting when they're first listed. **Output counts projects with commits and no agent history**, and its "no comparison" goes by the oldest history file. **A detached-HEAD worktree chat counts its commits** from where it started, and says why Merge is off. **Ctrl+K and "Not done" bring a chat back out of Archived**, the open one too; Esc gives focus back. Output's trends, loading, contrast and narrow layout. The chat list refreshes every 30 s, so a chat deleted outside the window goes.
 - Marv desktop: **Notifications for terminal chats.** A Claude Code or Codex chat you aren't looking at tells you when it finishes, when it asks you something (Claude Code's permission prompts, a folder trust question holding up a team), and when its whole team is idle; a question's notification goes once it's answered.

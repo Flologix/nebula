@@ -39,6 +39,7 @@ import { brainSkipped } from "./lib/setup";
 import { MAC } from "./lib/platform";
 import { autoArchiveDays, staleChats, unstamped } from "./lib/chatlist";
 import { QuickSwitch } from "./components/QuickSwitch";
+import { PROFILE_EVENT, applyProfile, localProfile, profileChangedAt, readProfile, syncDirection, syncSettings } from "./lib/profile";
 
 const SETTINGS_KEY = "marv-settings";
 const DEFAULT_SETTINGS: ChatSettings = { model: "z-ai/glm-5.3-flash", maxSteps: 50, yolo: true, mcpOff: [] };
@@ -160,6 +161,34 @@ function Desktop() {
   useEffect(() => {
     applyTheme(storedTheme());
   }, []);
+
+  // Settings sync (signed in, unless turned off): the account's preferences when they're newer, this computer's when
+  // they are; then each change made here, a second after the last.
+  const signedIn = !!info?.signedIn;
+  const home = info?.home ?? "";
+  useEffect(() => {
+    if (!isDesktop || !signedIn) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const send = () =>
+      syncSettings() && void desktop.accountSettings(localProfile(home), profileChangedAt() || Date.now()).catch(() => {});
+    if (syncSettings()) {
+      desktop.accountSettings().then(
+        (kept) => {
+          const way = syncDirection(profileChangedAt(), kept.changedAt);
+          if (way === "take") applyProfile(readProfile(kept.settings), home, kept.changedAt!);
+          else if (way === "send") send();
+        },
+        () => {},
+      );
+    }
+    const changed = (e: Event) => {
+      if ((e as CustomEvent).detail !== "here") return;
+      clearTimeout(timer);
+      timer = setTimeout(send, 1000);
+    };
+    window.addEventListener(PROFILE_EVENT, changed);
+    return () => (clearTimeout(timer), window.removeEventListener(PROFILE_EVENT, changed));
+  }, [signedIn, home]);
 
   // Kernel #41: this launch closed an earlier window that had stopped responding: said once.
   useEffect(() => {

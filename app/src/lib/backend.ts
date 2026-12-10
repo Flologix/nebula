@@ -28,7 +28,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 import { rememberAgentNames } from "./harness";
 import type { PlanStatus } from "./plan";
 import type { WorkView } from "./work";
-import type { OutputView } from "./output";
+import type { KeptDay, OutputView } from "./output";
 
 export const isDesktop = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -879,8 +879,17 @@ export const desktop = {
   projectWork: (days: number, folders: string[], roots: string[]) =>
     invoke<WorkView>("project_work", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots }),
   /** Output over the last `days` days beside the days before: accepted changes, your time, rework, lead time, cost. */
-  projectOutput: (days: number, folders: string[], roots: string[]) =>
-    invoke<OutputView>("project_output", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots }),
+  /** `keep`: the person keeps Output in their account (signed in): the account's days fill what the histories don't
+   * reach, and the finished days are sent to it. */
+  projectOutput: (days: number, folders: string[], roots: string[], keep = false) =>
+    invoke<OutputView>("project_output", { days, offsetMinutes: -new Date().getTimezoneOffset(), folders, roots, keep }),
+  /** Everything Output keeps in the account, oldest first. */
+  accountOutput: () => invoke<KeptDay[]>("account_output"),
+  /** Forgets one project's kept days (by its folder's name), or all of them (`null`). How many rows went. */
+  accountOutputForget: (project: string | null) => invoke<number>("account_output_forget", { project }),
+  /** Settings sync: what the account keeps, after sending `settings` (changed at `changedAt`) if given. */
+  accountSettings: (settings?: unknown, changedAt?: number) =>
+    invoke<{ settings: unknown; changedAt: number | null }>("account_settings", { settings: settings ?? null, changedAt: changedAt ?? null }),
   /** Your click: a budget in dollars a day for everything, a folder or a chat; `usd` null removes it. */
   setBudget: (scope: "global" | "folder" | "chat", target: string | null, usd: number | null) =>
     invoke<UsageView>("set_budget", { scope, target, usd }),

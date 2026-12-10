@@ -4576,9 +4576,34 @@ async fn project_output(
     offset_minutes: i64,
     folders: Vec<String>,
     roots: Vec<String>,
+    keep: Option<bool>,
 ) -> Result<output::OutputView, String> {
     let days = days.clamp(1, 90);
     let offset_ms = offset_minutes.clamp(-14 * 60, 14 * 60) * 60_000;
+    let now = now_ms();
+    // Kept in the account (signed in, and the person's switch on): the days kept for the windows, and the finished
+    // days since the last kept (two more: a day's rework settles the day after) sent back to keep.
+    let ctx = desktop.plan_ctx();
+    let keep = keep.unwrap_or(false) && plan::read_plan(&ctx.dir).is_some();
+    let mut problems = Vec::new();
+    let mut kept = Vec::new();
+    if keep {
+        let from_ms = output::window_start(now, offset_ms, days * 2);
+        let from = output::civil_date((from_ms as i64 + offset_ms).div_euclid(agent_usage::DAY_MS as i64));
+        match plan::kept_output(&ctx, &from).await {
+            Ok(days) => kept = days,
+            Err(e) => problems.push(format!("The days kept in your account couldn't be read: {e}")),
+        }
+    }
+    let midnight =
+        |k: &output::KeptDay| output::civil_days(&k.day).map(|d| (d * agent_usage::DAY_MS as i64 - offset_ms).max(0) as u64);
+    let keep_from_ms = keep.then(|| {
+        kept.iter()
+            .filter(|k| k.key.is_empty())
+            .filter_map(midnight)
+            .max()
+            .map_or(0, |at| at.saturating_sub(2 * agent_usage::DAY_MS))
+    });
     let done: Vec<output::Done> = desktop
         .chats()
         .into_iter()
@@ -4587,11 +4612,45 @@ async fn project_output(
             Some(output::Done { agent: marv_web::terminal_agents::for_chat(c.harness.as_deref()).id, folder: c.folder, at_ms })
         })
         .collect();
-    tokio::task::spawn_blocking(move || {
-        output::read(&marv_session::paths::home_dir(), days, now_ms(), offset_ms, &folders, &roots, &done)
+    let mut view = tokio::task::spawn_blocking(move || {
+        let keeping = output::Keeping { kept: &kept, from_ms: keep_from_ms };
+        let window = output::Window { days, now_ms: now, offset_ms };
+        output::read(&marv_session::paths::home_dir(), window, &folders, &roots, &done, keeping)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if keep
+        && !view.to_keep.is_empty()
+        && let Err(e) = plan::keep_output(&ctx, &view.to_keep).await
+    {
+        problems.push(format!("The finished days couldn't be kept in your account: {e}"));
+    }
+    view.problems.extend(problems);
+    Ok(view)
+}
+
+/// Everything Output keeps in the person's account, oldest first, for Settings › Plan & account › Your data.
+#[tauri::command]
+async fn account_output(desktop: State<'_, Desktop>) -> Result<Vec<output::KeptDay>, String> {
+    plan::kept_output(&desktop.plan_ctx(), "1970-01-01").await
+}
+
+/// Forgets what Output keeps in the account: one project's days (by its folder's name), or all of them.
+#[tauri::command]
+async fn account_output_forget(desktop: State<'_, Desktop>, project: Option<String>) -> Result<u64, String> {
+    plan::forget_output(&desktop.plan_ctx(), project.as_deref()).await
+}
+
+/// Settings sync: the preferences the account keeps, after sending `settings` (changed at `changed_at`, ms) when
+/// given; the account keeps the newer.
+#[tauri::command]
+async fn account_settings(
+    desktop: State<'_, Desktop>,
+    settings: Option<serde_json::Value>,
+    changed_at: Option<u64>,
+) -> Result<plan::SyncedSettings, String> {
+    let put = settings.as_ref().zip(changed_at);
+    plan::synced_settings(&desktop.plan_ctx(), put).await
 }
 
 /// Work by project over the last `days` days (1 to 90), for Activity ([`work`]): prompts, replies, active time and
@@ -5155,6 +5214,9 @@ pub fn run() {
             agent_usage,
             project_work,
             project_output,
+            account_output,
+            account_output_forget,
+            account_settings,
             set_budget,
             chat_signal,
             stop_team,

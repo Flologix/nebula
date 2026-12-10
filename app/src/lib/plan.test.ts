@@ -33,6 +33,7 @@ const SIGNED_OUT: PlanStatus = {
   ownKey: false,
   online: false,
   notice: null,
+  revoked: false,
   marketing: null,
 };
 

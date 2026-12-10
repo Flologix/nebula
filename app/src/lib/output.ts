@@ -29,6 +29,14 @@ export interface OutputRow {
   before: OutputNumbers;
 }
 
+/** A day's numbers as the account keeps them: the person's date, and "" (the day's total), "project:<folder name>" or
+ * "agent:<agent>". */
+export interface KeptDay {
+  day: string;
+  key: string;
+  numbers: Partial<OutputNumbers>;
+}
+
 export interface OutputView {
   sinceMs: number;
   previousSinceMs: number;
@@ -132,4 +140,17 @@ export function change(m: Measure, now: OutputNumbers, before: OutputNumbers): {
   const pct = Math.round(((a - b) / b) * 100);
   if (pct === 0) return { text: "same", better: true };
   return { text: `${pct < 0 ? "▼" : "▲"} ${Math.abs(pct)}%`, better: m.more ? pct > 0 : pct < 0 };
+}
+
+/** The kept days as the page lists them: how many days, from and to, and each project's. */
+export function keptSummary(days: KeptDay[]): { days: number; first: string | null; last: string | null; projects: { name: string; days: number }[] } {
+  const totals = days.filter((d) => d.key === "").map((d) => d.day);
+  const projects = new Map<string, number>();
+  for (const d of days) if (d.key.startsWith("project:")) projects.set(d.key.slice(8), (projects.get(d.key.slice(8)) ?? 0) + 1);
+  return {
+    days: totals.length,
+    first: totals[0] ?? null,
+    last: totals.at(-1) ?? null,
+    projects: [...projects].map(([name, n]) => ({ name, days: n })).sort((a, b) => b.days - a.days || a.name.localeCompare(b.name)),
+  };
 }

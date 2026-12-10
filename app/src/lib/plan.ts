@@ -34,6 +34,8 @@ export interface PlanStatus {
   menuModels: string[];
   ownKey: boolean;
   online: boolean;
+  /** The server refused this computer's token: offer Sign in again, not the account's actions. */
+  revoked: boolean;
   notice: string | null;
   /** Online: whether the person agreed to product emails. */
   marketing: boolean | null;

@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MEASURES, type OutputNumbers, canCompare, change, hoursText, minutesPerChange, reworkShare } from "./output.ts";
+import { MEASURES, type OutputNumbers, canCompare, change, hoursText, keptSummary, minutesPerChange, reworkShare } from "./output.ts";
 
 const n = (more: Partial<OutputNumbers> = {}): OutputNumbers => ({
   changes: 0,
@@ -53,4 +53,11 @@ test("more chats done is better, from none too", () => {
   assert.deepEqual(change(measure("done"), n({ done: 2 }), n()), { text: "▲ from 0", better: true });
   assert.deepEqual(change(measure("done"), n(), n()), { text: "same", better: true });
   assert.equal(measure("minutes").text(0), "0m");
+});
+
+test("the account's kept days: how many, from and to, and each project's, the most days first", () => {
+  const day = (d: string, key: string) => ({ day: d, key, numbers: {} });
+  const s = keptSummary([day("2026-11-01", ""), day("2026-11-01", "project:site"), day("2026-11-02", ""), day("2026-11-02", "project:nebula"), day("2026-11-03", "project:nebula"), day("2026-11-02", "agent:codex")]);
+  assert.deepEqual(s, { days: 2, first: "2026-11-01", last: "2026-11-02", projects: [{ name: "nebula", days: 2 }, { name: "site", days: 1 }] });
+  assert.deepEqual(keptSummary([]), { days: 0, first: null, last: null, projects: [] });
 });
