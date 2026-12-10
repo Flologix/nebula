@@ -72,7 +72,8 @@ jobs:
     needs: gate
     # macos-14 was retired by GitHub on 2026-11-07.
     runs-on: macos-15
-    timeout-minutes: 75
+    # Notarization waits on Apple: minutes usually, but a new Developer ID's first submissions took over half an hour.
+    timeout-minutes: 180
     env:
       SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
       NOTARIZED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
