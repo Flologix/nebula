@@ -1,6 +1,11 @@
 Fixes from a first-run walkthrough on a Mac: setup asks you to sign in once, Marv is there from the start, and a Home
 chat no longer spends a minute copying your home folder.
 
+### Mac
+
+- **Signed and notarized by Apple.** The Mac app and its disk image carry FlologixAI's Developer ID and Apple's
+  notarization, so a downloaded copy opens like any other app: no "damaged" message, no trip to Privacy & Security.
+
 ### Setup
 
 - **Sign in once.** The first step asks for a free account. Skip it, and the later steps say what needs one (a paid Marv
