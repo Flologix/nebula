@@ -1,0 +1,34 @@
+# What Apple's notary service says about this team's submissions: each one's id, date and status (In Progress,
+# Accepted, Invalid), and the log of any that isn't accepted. Started by hand (Actions > Notary status > Run workflow)
+# when a release waits on notarization. Uses the same secrets as kernel-release.yml; nothing is built or uploaded.
+name: Notary status
+
+on:
+  workflow_dispatch:
+    inputs:
+      submission:
+        description: "A submission id to print the log of (optional)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Submissions
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SUBMISSION: ${{ inputs.submission }}
+        run: |
+          auth=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          xcrun notarytool history "${auth[@]}"
+          if [ -n "$SUBMISSION" ]; then
+            xcrun notarytool info "$SUBMISSION" "${auth[@]}"
+            xcrun notarytool log "$SUBMISSION" "${auth[@]}" || true
+          fi
