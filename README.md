@@ -13,7 +13,7 @@
 
 ![Nebula: a chat editing a file, with the folders list on the left and the files dock on the right](.github/kernel/folders-files.png)
 
-Nebula runs Marv, Claude Code, Codex, Gemini CLI, OpenCode and about fifteen other agents it detects on your computer (and
+Nebula runs Marv, Claude Code, Codex, Gemini CLI, OpenCode and fifteen other agents (20 in all) it detects on your computer (and
 any command you add yourself), each chat in its own terminal. Chats can work as a team and message each other, edit in
 their own git worktrees, and are checkpointed so you can go back. Activity shows each chat's agent, status and spend,
 charts the work in each project, and Output measures what the agents' work came to against your own past: your time per change that stayed on the main
@@ -26,7 +26,7 @@ Screenshots in this repository use demo data.
 ## Download
 
 Get the latest build from [Flologix/marv-os-releases](https://github.com/Flologix/marv-os-releases/releases/latest).
-More at [flologixai.com/marv-os](https://www.flologixai.com/marv-os).
+More at [flologixai.com/nebula](https://www.flologixai.com/nebula?ref=github).
 
 | Platform | File |
 | --- | --- |
@@ -45,9 +45,10 @@ The macOS and Windows builds are not signed yet, so each asks once.
   Coming from Marv OS? Your chats and settings carry over; you can delete the old Marv app.
 - **Windows:** SmartScreen asks before the first run. Choose **More info**, then **Run anyway**.
 
-Commands run in a sandbox: bubblewrap on Linux, Seatbelt on macOS. On Linux, install `bwrap` if your distribution
+Marv's commands run in a sandbox: bubblewrap on Linux, Seatbelt on macOS. On Linux, Nebula can also run the other agents
+inside it (Settings › Agents › Outer sandbox); on macOS and Windows they follow their own settings. On Linux, install `bwrap` if your distribution
 doesn't ship it (on Ubuntu 24.04 also run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). Windows has
-no sandbox yet: each command asks you before it runs. An AppContainer sandbox is in testing
+no sandbox yet: each of Marv's commands asks you before it runs. An AppContainer sandbox is in testing
 (`MARV_APPCONTAINER=1`).
 
 ## Build from source
