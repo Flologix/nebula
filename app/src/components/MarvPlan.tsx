@@ -257,7 +257,7 @@ export function MarvPlanCard({
         <div className="plan-notice">
           <span className="grow">{view.keyChoice}</span>
           <button className="btn small-btn" disabled={busy} onClick={() => void takePlanKey()} title="Replaces the OpenRouter key on this computer with the plan's">
-            Use the Marv plan instead
+            Use the Nebula plan instead
           </button>
         </div>
       )}

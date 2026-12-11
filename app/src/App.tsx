@@ -686,7 +686,7 @@ function Desktop() {
   }
 
   async function changeRoot() {
-    const path = await open({ directory: true, title: "Choose your Marv folder" });
+    const path = await open({ directory: true, title: "Choose your space's folder" });
     if (typeof path !== "string") return;
     try {
       setInfo(await desktop.setRoot(path));

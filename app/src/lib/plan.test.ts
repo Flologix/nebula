@@ -55,7 +55,7 @@ const PRO: PlanStatus = {
 
 test("signed out: what Pro + models gives, nothing else", () => {
   const v = planView(SIGNED_OUT);
-  assert.equal(v.title, "Marv account");
+  assert.equal(v.title, "Your account");
   assert.equal(v.account, null);
   assert.deepEqual(v.status, { text: "Not signed in", tone: "off" });
   assert.equal(v.pitch, "Pro + models gives you fast coding models, DeepSeek V4.1 Flash first, with a monthly allowance and no key of your own to set up.");
@@ -157,7 +157,7 @@ test("names, the monthly reset and the allowance error", () => {
   assert.ok(!isAllowanceError("Rate limited by OpenRouter. Wait a moment and try again."));
   assert.equal(
     allowanceText("2026-12-01T00:00:00Z"),
-    "Your Marv plan's model allowance for this month is used up. It resets on Dec 1. Until then, add your own OpenRouter key in Settings, or pick a local model.",
+    "Your Nebula plan's model allowance for this month is used up. It resets on Dec 1. Until then, add your own OpenRouter key in Settings, or pick a local model.",
   );
 });
 

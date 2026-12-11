@@ -43,7 +43,7 @@ const KINDS: { kind: "folder" | "chat" | "core" | "grant"; title: string }[] = [
 
 /** The page's sections, in order: the menu and the page both follow this list, so they never disagree. */
 const SECTIONS = [
-  { id: "plan", title: "Account", purpose: "Your Marv account and plan." },
+  { id: "plan", title: "Account", purpose: "Your account and plan." },
   { id: "harnesses", title: "Agents", purpose: "The coding agents your chats run, on your own logins." },
   { id: "model", title: "Model", purpose: "Which model Marv's own chats use." },
   { id: "spending", title: "Spending", purpose: "What chats spent, and daily limits." },
@@ -873,7 +873,7 @@ function Connections({
     const s = state(route === "openrouter", planKey);
     rows.push({
       id: "marv",
-      title: "Marv plan",
+      title: "Nebula plan",
       detail: !plan?.signedIn
         ? "A monthly model allowance, no key to set up"
         : !plan.hasModels
@@ -1069,14 +1069,14 @@ function ModelSelect({
     if (open && tab) box.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [open, tab]);
   const planDefault = plan?.signedIn && plan.hasModels ? plan.allowance?.defaultModel : null;
-  const recommended = planDefault ? [{ id: planDefault, note: "Marv plan default" }] : [];
+  const recommended = planDefault ? [{ id: planDefault, note: "Nebula plan default" }] : [];
   return (
     <div ref={box} className={`model-select${open ? " open" : ""}`} onKeyDown={(e) => e.key === "Escape" && open && onOpen(false)}>
       <button className="model-current" aria-expanded={open} onClick={() => onOpen(!open)}>
         <span className="grow model-current-text">
           <span className="mono">
             {current?.local || current?.plan ? current.name : model}
-            {planDefault === model && <span className="model-tag">Marv plan default</span>}
+            {planDefault === model && <span className="model-tag">Nebula plan default</span>}
           </span>
           {meta && <span className="faint small">{meta}</span>}
         </span>

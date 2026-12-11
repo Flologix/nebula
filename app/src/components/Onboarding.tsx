@@ -118,7 +118,7 @@ export function Onboarding({
                   Continue
                 </button>
               ) : (
-                <button className="btn" title="Claude Code and Codex use their own logins. Marv's own chats need a provider: add one later from Settings." onClick={() => (skipBrain(), forward())}>
+                <button className="btn" title="Claude Code, Codex and the other agents use their own logins. Marv needs a model only for its own chats: add one later from Settings." onClick={() => (skipBrain(), forward())}>
                   Skip for now
                 </button>
               ),
@@ -150,7 +150,7 @@ export function Onboarding({
         {step === "apps" && (
           <>
             <h1>Connect your apps</h1>
-            <p>Sign Marv in to the tools you work in: your mail and calendar, Slack, Notion, GitHub. Each opens its own sign-in page in your browser. Add more later from Apps.</p>
+            <p>Connect the tools you work in, for your chats to use: your mail and calendar, Slack, Notion, GitHub. Each opens its own sign-in page in your browser. Add more later from Apps.</p>
             {info.signedIn ? (
               <Gallery mine={installed} onConnected={() => void refresh()} />
             ) : (
@@ -357,8 +357,12 @@ function Brain({
   const marvPlan = <MarvPlanChoice info={info} onInfo={onInfo} onModel={onModel} open={open} onOpen={setOpen} known={plan} onSignIn={onSignIn} />;
   return (
     <>
-      <h1>How should Marv think?</h1>
-      <p>Pick where its model runs. You can switch any time from the model menu or Settings.</p>
+      <h1>Pick a model for Marv</h1>
+      {/* The first screen that names Marv: a new person didn't know who that was (the Mac test after 1.1.5). */}
+      <p>
+        Marv is Nebula&apos;s own coding agent. Pick where its model runs; you can switch any time in Settings. Using only Claude Code, Codex or
+        another agent? They bring their own logins, so you can skip this.
+      </p>
       <div className="choices">
         {info.signedIn && marvPlan}
         <Choice id="openrouter" title="OpenRouter" line="Your own key: hundreds of models, pay per use. Fast on any computer." open={open === "openrouter"} onOpen={setOpen}>
@@ -504,7 +508,7 @@ function MarvPlanChoice({
   return (
     <Choice
       id="marv"
-      title="Marv plan"
+      title="Nebula plan"
       tag="Paid plan · no key needed"
       line="Pro + models: DeepSeek V4.1 Flash and other fast coding models included, nothing to set up."
       state={status ? planName(status.plan) : !info.signedIn ? "Needs an account" : undefined}
@@ -552,7 +556,7 @@ function MarvPlanChoice({
           <span className="help">You already have an OpenRouter key here. Use the plan's allowance instead?</span>
           <div className="choice-actions">
             <button className="btn primary" onClick={() => void choose(true)}>
-              Use the Marv plan instead
+              Use the Nebula plan instead
             </button>
             <button className="btn" onClick={() => void choose(false)}>
               Keep my key
@@ -683,7 +687,7 @@ function Plans({
           <Choice
             id="chatgpt"
             title="Sign in with ChatGPT"
-            line="Your ChatGPT Plus or Pro plan pays for Marv, within its usage limits."
+            line="Your ChatGPT Plus or Pro plan pays for Marv's model, within its usage limits."
             state={info.chatgptAccount ? "Signed in" : undefined}
             open={open === "chatgpt"}
             onOpen={onOpen}
@@ -737,8 +741,8 @@ function Folder({ info, onInfo, nav }: { info: AppInfo; onInfo: (info: AppInfo) 
     <>
       <h1>Choose a folder</h1>
       <p>
-        Your first space: Marv can read and change everything in this folder, and asks before anything outside it. Other agents, like Claude
-        Code, follow their own settings. Make more spaces later (a project, your work inbox…) with the + at the top.
+        Your first space: your chats work in this folder. Marv can change anything in it and asks before anything outside it; other agents,
+        like Claude Code, follow their own settings. Make more spaces later (a project, your work inbox…) with the + at the top.
       </p>
       {info.root && (
         <p className="faint mono" style={{ fontSize: 12 }}>
@@ -746,8 +750,8 @@ function Folder({ info, onInfo, nav }: { info: AppInfo; onInfo: (info: AppInfo) 
         </p>
       )}
       <div className="choice-actions">
-        <button className="btn primary" onClick={() => void makeNew()} title="Makes the folder Marv in your home folder, if it isn't there">
-          Create ~/Marv for me
+        <button className="btn primary" onClick={() => void makeNew()} title="Makes the folder Nebula in your home folder, if it isn't there">
+          Create ~/Nebula for me
         </button>
         <button className="btn" onClick={() => void choose()}>
           Choose folder…

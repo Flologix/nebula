@@ -6,6 +6,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ## [Unreleased]
 
+### Changed
+
+- Marv desktop: **Setup says who Marv is.** The model step introduces Marv as Nebula's own coding agent (and says Claude Code and the others bring their own logins); the Apps and folder steps speak of your chats, not Marv; the plan is "Nebula plan" and the account card "Your account"; setup's new folder is `~/Nebula`.
+
 ### Fixed
 
 - Marv desktop: **A first run that works without an account** (from a Mac walkthrough of 1.1.4). Setup asks for a free account once; skipped, the Marv subscription and Apps say they need one instead of showing the form again, and the subscription is labelled paid and listed after OpenRouter and Ollama. Back, Skip and Continue sit in the same place on every step, the step dots go back, Ollama's card links its download, and the folder step offers Create ~/Marv for me.

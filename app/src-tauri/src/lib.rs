@@ -692,10 +692,10 @@ fn set_root(desktop: State<'_, Desktop>, path: String) -> Result<AppInfo, String
     save_root(&desktop, check_root(&path)?)
 }
 
-/// Setup's shortcut beside Choose folder: a new `~/Marv` (made if it isn't there) as the first space's folder.
+/// Setup's shortcut beside Choose folder: a new `~/Nebula` (made if it isn't there) as the first space's folder.
 #[tauri::command]
 fn set_root_new(desktop: State<'_, Desktop>) -> Result<AppInfo, String> {
-    let dir = marv_session::paths::home_dir().join("Marv");
+    let dir = marv_session::paths::home_dir().join("Nebula");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
     save_root(&desktop, check_root(&dir.to_string_lossy())?)
 }

@@ -98,7 +98,7 @@ export interface PlanUsage {
 
 /** What Settings › Plan & account shows. */
 export interface PlanView {
-  /** The card's heading: the plan's name, or "Marv plan" signed out. */
+  /** The card's heading: the plan's name, or "Your account" signed out. */
   title: string;
   /** The account's email (signed in). */
   account: string | null;
@@ -133,7 +133,7 @@ export const FREE_NOTE = "Free: every agent, with your own keys and subscription
 export function planView(s: PlanStatus): PlanView {
   if (!s.signedIn) {
     return {
-      title: "Marv account",
+      title: "Your account",
       account: null,
       price: null,
       status: { text: "Not signed in", tone: "off" },
@@ -172,7 +172,7 @@ export function planView(s: PlanStatus): PlanView {
       detail: `${money(a.usedUsd)} of ${money(a.limitUsd)} used · ${money(left)} left`,
     };
   }
-  const note = !s.hasModels && !a ? "Backs Marv early; models aren't included: Marv uses the connection you pick under Model." : null;
+  const note = !s.hasModels && !a ? "Backs Nebula early; models aren't included: Marv uses the connection you pick under Model." : null;
   let warning: string | null = null;
   if (s.status === "past_due") warning = "Your last payment didn't go through. Update it in Manage subscription.";
   else if (s.effective === "free" && s.licence === "expired") warning = "The plan's licence has expired, so this computer counts it as Free.";
@@ -216,7 +216,7 @@ export function isAllowanceError(text: string): boolean {
 
 /** The chat's words when the plan's key is at its monthly limit. */
 export function allowanceText(resetsAt: string): string {
-  return `Your Marv plan's model allowance for this month is used up. It resets on ${shortDate(resetsAt)}. Until then, add your own OpenRouter key in Settings, or pick a local model.`;
+  return `Your Nebula plan's model allowance for this month is used up. It resets on ${shortDate(resetsAt)}. Until then, add your own OpenRouter key in Settings, or pick a local model.`;
 }
 
 /** The model menu while the Marv plan's key is in use: its OpenRouter models narrowed to the plan's (the server's
