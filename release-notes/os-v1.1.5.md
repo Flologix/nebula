@@ -3,7 +3,7 @@ chat no longer spends a minute copying your home folder.
 
 ### Mac
 
-- **Signed and notarized by Apple.** The Mac app and its disk image carry FlologixAI's Developer ID and Apple's
+- **Signed and notarized by Apple.** The Mac app and its disk image carry a Developer ID signature and Apple's
   notarization, so a downloaded copy opens like any other app: no "damaged" message, no trip to Privacy & Security.
 
 ### Setup
