@@ -156,7 +156,9 @@ pub fn check_licence(text: &str, now: u64, key: &[u8]) -> LicenceCheck {
     }
     let Ok(bytes) = b64.decode(payload.trim_end_matches('=')) else { return LicenceCheck::Invalid };
     let Ok(licence) = serde_json::from_slice::<Licence>(&bytes) else { return LicenceCheck::Invalid };
-    if licence.v != 1 || !matches!(licence.plan.as_str(), "founding" | "pro_models") {
+    // Any paid plan the server signs (founding, pro_models, Nebula Cloud's cloud_pro and cloud_max, any added later):
+    // a Cloud subscriber's licence showed as Free here while it unlocked everything else.
+    if licence.v != 1 || licence.plan.is_empty() || licence.plan == "free" {
         return LicenceCheck::Invalid;
     }
     if now >= licence.expires { LicenceCheck::Expired(licence) } else { LicenceCheck::Valid(licence) }
@@ -1019,6 +1021,11 @@ mod tests {
 
     #[test]
     fn an_expired_licence_is_free() {
+        // A plan this build doesn't name (Nebula Cloud's) is still valid.
+        assert!(
+            matches!(check_licence(&licence("cloud_max", NOW + 3600), NOW, &dev_public_key()), LicenceCheck::Valid(l) if l.plan == "cloud_max")
+        );
+        assert_eq!(check_licence(&licence("free", NOW + 3600), NOW, &dev_public_key()), LicenceCheck::Invalid);
         let check = check_licence(&licence("founding", NOW), NOW, &dev_public_key());
         assert!(matches!(check, LicenceCheck::Expired(_)));
         assert_eq!(check.plan(), "free");
@@ -1045,7 +1052,7 @@ mod tests {
             &other,
         );
         assert_eq!(check_licence(&theirs, NOW, &dev_public_key()).plan(), "free");
-        // Not a licence, an unknown version or plan.
+        // Not a licence at all.
         for text in ["abc", "a.b.c", "!!!.???"] {
             assert_eq!(check_licence(text, NOW, &dev_public_key()), LicenceCheck::Invalid, "{text}");
         }
@@ -1057,11 +1064,12 @@ mod tests {
             &signer(),
         );
         assert_eq!(check_licence(&v2, NOW, &dev_public_key()), LicenceCheck::Invalid);
-        let team = licence_with(
-            json!({ "v": 1, "id": "x", "email": "a@b.co", "plan": "team", "issued": 1, "expires": NOW + 10 }),
+        // A plan with no name signed isn't one (a plan this build doesn't name is: see a_valid_licence_gives_its_plan).
+        let nameless = licence_with(
+            json!({ "v": 1, "id": "x", "email": "a@b.co", "plan": "", "issued": 1, "expires": NOW + 10 }),
             &signer(),
         );
-        assert_eq!(check_licence(&team, NOW, &dev_public_key()), LicenceCheck::Invalid);
+        assert_eq!(check_licence(&nameless, NOW, &dev_public_key()), LicenceCheck::Invalid);
     }
 
     #[test]

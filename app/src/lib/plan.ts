@@ -26,7 +26,7 @@ export interface PlanStatus {
   price: { amount: number; currency: string; interval: string } | null;
   licence: "valid" | "expired" | "invalid" | "none";
   licenceExpires: number | null;
-  /** From the licence alone: "founding", "pro_models" or "free". */
+  /** From the licence alone: the paid plan's id ("founding", "pro_models", "cloud_pro"…) or "free". */
   effective: string;
   allowance: PlanAllowance | null;
   hasModels: boolean;
@@ -42,10 +42,18 @@ export interface PlanStatus {
   marketing: boolean | null;
 }
 
+const PLAN_NAMES: Record<string, string> = {
+  founding: "Founding Member",
+  pro_models: "Pro + models",
+  cloud_pro: "Nebula Cloud Pro",
+  cloud_max: "Nebula Cloud Max",
+};
+
+/** A plan's name; a paid plan this build doesn't know yet by its id ("team_plus": "Team Plus"), so it never reads as
+ * Free. */
 export function planName(plan: string | null | undefined): string {
-  if (plan === "founding") return "Founding Member";
-  if (plan === "pro_models") return "Pro + models";
-  return "Free";
+  if (!plan || plan === "free") return "Free";
+  return PLAN_NAMES[plan] ?? plan.split(/[_-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
 }
 
 const money = (usd: number) => `$${usd.toFixed(2)}`;

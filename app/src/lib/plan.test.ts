@@ -150,7 +150,11 @@ test("payment due, an expired or unconfirmed licence: said plainly, nothing lock
 test("names, the monthly reset and the allowance error", () => {
   assert.equal(planName("founding"), "Founding Member");
   assert.equal(planName("pro_models"), "Pro + models");
-  assert.equal(planName("other"), "Free");
+  assert.equal(planName("cloud_pro"), "Nebula Cloud Pro");
+  assert.equal(planName("cloud_max"), "Nebula Cloud Max");
+  assert.equal(planName("team_plus"), "Team Plus", "a paid plan this build doesn't know isn't Free");
+  assert.equal(planName("free"), "Free");
+  assert.equal(planName(null), "Free");
   assert.equal(nextReset(new Date("2026-11-30T23:59:00Z")), "2026-12-01T00:00:00.000Z");
   assert.equal(nextReset(new Date("2026-12-15T00:00:00Z")), "2027-01-01T00:00:00.000Z");
   assert.ok(isAllowanceError("Your OpenRouter account is out of credits.\nKey limit exceeded"));
