@@ -17,7 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
+// Only where a notification's click comes back to the app (Linux, Windows): macOS opens the app itself.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+use tauri::Emitter;
 use tokio::sync::oneshot;
 
 /// Turn ends within this of the first are told together.
@@ -26,6 +29,7 @@ const FOLD: Duration = Duration::from_secs(3);
 #[cfg(all(unix, not(target_os = "macos")))]
 const WATCH: Duration = Duration::from_secs(60 * 60);
 /// The event the page opens a chat on, with the chat's id.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 pub const OPEN_CHAT: &str = "open-chat";
 
 /// What a chat's event is worth telling the person about.

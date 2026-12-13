@@ -38,6 +38,10 @@ jobs:
     if: github.repository == 'Flologix/nebula'
     runs-on: macos-15
     timeout-minutes: 60
+    # No warnings on macOS either: Linux CI's clippy (`-D warnings`) never compiles the macOS-only code, so three
+    # macOS warnings (an unused import, two unused functions) went unseen until a release build listed them.
+    env:
+      RUSTFLAGS: "-D warnings"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

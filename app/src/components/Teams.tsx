@@ -279,7 +279,13 @@ export function Teams({
           onOpenChat={onOpenChat}
           onEnded={() => (refresh(), onChatsChanged())}
           firstTask={tasks[team.name]}
-          onFirstTaskSent={() => setTasks(({ [team.name]: _, ...rest }) => rest)}
+          onFirstTaskSent={() =>
+            setTasks((all) => {
+              const rest = { ...all };
+              delete rest[team.name];
+              return rest;
+            })
+          }
         />
       ))}
       <details className="teams-advanced">

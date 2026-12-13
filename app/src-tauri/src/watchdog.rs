@@ -199,11 +199,14 @@ impl Heartbeat {
         self.main_exit_asked = false;
     }
 
+    // WebKitGTK's signals: only Linux reports them (macOS's and Windows' web views have no such signal yet).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn web_process_gone(&mut self) {
         self.gone = true;
     }
 
     /// WebKitGTK's `is-web-process-responsive`, as it changes.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn web_responsive(&mut self, responsive: bool, now: u64) {
         if responsive {
             self.unresponsive_since = None;
