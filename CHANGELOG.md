@@ -6,6 +6,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ## [Unreleased]
 
+### Changed
+
+- Marv desktop: **Free runs 3 agents at once; any paid plan runs unlimited.** One subscription covers the desktop and Nebula Cloud. A 4th agent (opening, waking a sleeping chat, a delegate) waits with "Free runs 3 agents at once. Stop one, or go Pro for unlimited", See what's running and See plans; nothing that runs is ever stopped. Each team member counts, and a team that would pass 3 is refused before any of it starts. Plain Terminal chats don't count. Checked offline against the account's signed licence; any paid plan, an expired one counts as Free.
+
 ### Added
 
 - Marv desktop: **Connect GitHub and clone your repositories.** Settings › Account › GitHub connects an account with GitHub's device flow (enter a short code at github.com/login/device; the app has a client id only, no secret) or the GitHub CLI's own sign-in, then shows the login and Disconnect. The spaces menu's **Clone from GitHub…** lists your repositories, private ones too, and clones the one you pick into a new folder as a space. Scope `repo read:user`; the token stays in the app's data folder (0600) and reaches git for one command through its environment, never a URL or a repository's config. Cloning runs git with no hooks, fsmonitor, credential helper or submodules, and a clone whose settings could run programs is removed.
