@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { type AppInfo, desktop } from "../lib/backend";
 import { PLACES, type Place } from "../lib/places";
 import { say } from "../lib/dialog";
+import { CloneDialog } from "./GitHub";
 
 /**
  * Kernel #53: the bar across the top is places (Home, Folders, Teams, Activity, Apps), today's spend and the Settings
@@ -66,6 +67,7 @@ export function SpaceMenu({ info, onInfo }: { info: AppInfo; onInfo: (info: AppI
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [cloning, setCloning] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const active = info.spaces.find((s) => s.id === info.active) ?? info.spaces[0];
 
@@ -157,8 +159,12 @@ export function SpaceMenu({ info, onInfo }: { info: AppInfo; onInfo: (info: AppI
           <button className="space-item add" onClick={() => void create()} title="New space: a folder with its own chats and apps">
             + New space…
           </button>
+          <button className="space-item add" onClick={() => (setOpen(false), setCloning(true))} title="A repository of yours on GitHub, cloned into a new folder as a space">
+            + Clone from GitHub…
+          </button>
         </div>
       )}
+      {cloning && <CloneDialog onInfo={onInfo} onClose={() => setCloning(false)} />}
     </div>
   );
 }

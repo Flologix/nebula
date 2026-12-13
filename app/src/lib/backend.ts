@@ -691,10 +691,42 @@ function named<A extends { id: string; name: string }>(agents: A[]): A[] {
   return agents;
 }
 
+/** The connected GitHub account (`github.rs`). */
+export interface GithubStatus {
+  login: string | null;
+  /** "device" (Nebula's own sign-in) or "gh" (the GitHub CLI's). */
+  via: string | null;
+  /** This build can sign in itself; else only the GitHub CLI's sign-in is offered. */
+  deviceFlow: boolean;
+}
+
+/** A device sign-in's code, to enter at `verificationUri`. */
+export interface GithubCode {
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+}
+
+export interface GithubRepo {
+  /** `owner/name`. */
+  fullName: string;
+  private: boolean;
+  description: string | null;
+  pushedAt: string | null;
+}
+
 export const desktop = {
   info: () => invoke<AppInfo>("app_info"),
   setRoot: (path: string) => invoke<AppInfo>("set_root", { path }),
   setRootNew: () => invoke<AppInfo>("set_root_new"),
+  githubStatus: () => invoke<GithubStatus>("github_status"),
+  githubConnectStart: () => invoke<GithubCode>("github_connect_start"),
+  githubConnectWait: () => invoke<GithubStatus>("github_connect_wait"),
+  githubConnectCancel: () => invoke<void>("github_connect_cancel"),
+  githubUseGh: () => invoke<GithubStatus>("github_use_gh"),
+  githubDisconnect: () => invoke<GithubStatus>("github_disconnect"),
+  githubRepos: () => invoke<GithubRepo[]>("github_repos"),
+  githubClone: (fullName: string, parent: string) => invoke<AppInfo>("github_clone", { fullName, parent }),
   rootUp: () => invoke<AppInfo>("root_up"),
   /** Go into a folder: it becomes the tree's top folder. */
   enterFolder: (rel: string) => invoke<AppInfo>("enter_folder", { rel }),

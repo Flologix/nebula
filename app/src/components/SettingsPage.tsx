@@ -1,3 +1,4 @@
+import { GitHubCard } from "./GitHub";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type AppInfo,
@@ -214,6 +215,7 @@ export function SettingsPage({
           onReloadModels={onReloadModels}
         />
         {status?.signedIn && !status.revoked && <AccountData />}
+        <GitHubCard />
       </>
     ),
     harnesses: (

@@ -13,6 +13,7 @@ mod checkpoints;
 mod delegates;
 pub mod dmabuf;
 mod dock;
+mod github;
 mod handoff;
 mod hang_report;
 mod instance;
@@ -35,7 +36,7 @@ mod worktrees;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use marv_web::host::ChatSpec;
 use marv_web::protocol::{ClientMessage, is_model_id};
@@ -82,6 +83,9 @@ struct Desktop {
     started_on: Mutex<std::collections::HashMap<String, (Option<String>, u64)>>,
     /// How many times the desktop has moved Marv's config to another model (`marv_config::adopt`).
     picks: std::sync::atomic::AtomicU64,
+    /// The GitHub device sign-in in progress (`github.rs`): its code until the person entered it, cancelled or it
+    /// expired. Cancel clears it, which ends the wait.
+    github_device: Mutex<Option<github::Device>>,
     /// The permission mode each chat's terminal agent started with: it's in the agent's launch (its arguments,
     /// OpenCode's inline config), so a mode picked while it runs reaches it only when it starts again
     /// (`chat_permissions_changed`).
@@ -690,6 +694,107 @@ async fn pull_model(name: String, on_progress: Channel<String>) -> Result<(), St
 #[tauri::command]
 fn set_root(desktop: State<'_, Desktop>, path: String) -> Result<AppInfo, String> {
     save_root(&desktop, check_root(&path)?)
+}
+
+/// What a GitHub device sign-in shows the person: the code and where to enter it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GithubCode {
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+}
+
+/// Settings › GitHub: who's connected, and whether this build can sign in itself.
+#[tauri::command]
+fn github_status(desktop: State<'_, Desktop>) -> github::GithubStatus {
+    github::status(desktop.store.data_dir())
+}
+
+/// Connect GitHub: a device code for the person to enter at github.com/login/device; `github_connect_wait` then
+/// waits for it.
+#[tauri::command]
+async fn github_connect_start(desktop: State<'_, Desktop>) -> Result<GithubCode, String> {
+    let device = github::device_code().await?;
+    let code = GithubCode {
+        user_code: device.user_code.clone(),
+        verification_uri: device.verification_uri.clone(),
+        expires_in: device.expires_in,
+    };
+    *desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()) = Some(device);
+    Ok(code)
+}
+
+/// Waits for the code from `github_connect_start` to be entered (polling at GitHub's interval), then keeps the
+/// token. Ends when it's entered, refused, expired or cancelled (`github_connect_cancel`).
+#[tauri::command]
+async fn github_connect_wait(desktop: State<'_, Desktop>) -> Result<github::GithubStatus, String> {
+    let current = || desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let first = current().ok_or("No GitHub sign-in is in progress.")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(first.expires_in);
+    let mut interval = first.interval;
+    loop {
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+        // Cancelled, or a newer sign-in started: this wait is over.
+        if current().is_none_or(|d| d.device_code != first.device_code) {
+            return Err("The GitHub sign-in was cancelled.".into());
+        }
+        if std::time::Instant::now() > deadline {
+            *desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return Err("The code expired before it was entered. Start again.".into());
+        }
+        match github::poll(&first.device_code).await {
+            github::Poll::Pending => {}
+            github::Poll::SlowDown => interval += 5,
+            github::Poll::Failed(why) => {
+                *desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(why);
+            }
+            github::Poll::Token(token) => {
+                *desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let login = github::login_of(&token).await?;
+                github::write_token(desktop.store.data_dir(), &github::TokenFile { token, login, via: "device".into() })?;
+                return Ok(github::status(desktop.store.data_dir()));
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn github_connect_cancel(desktop: State<'_, Desktop>) {
+    *desktop.github_device.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Connect GitHub with the GitHub CLI's own sign-in (`gh auth token`), when the person clicks for it.
+#[tauri::command]
+async fn github_use_gh(desktop: State<'_, Desktop>) -> Result<github::GithubStatus, String> {
+    let token = tokio::task::spawn_blocking(github::gh_token).await.map_err(|e| e.to_string())??;
+    let login = github::login_of(&token).await?;
+    github::write_token(desktop.store.data_dir(), &github::TokenFile { token, login, via: "gh".into() })?;
+    Ok(github::status(desktop.store.data_dir()))
+}
+
+/// Disconnect: the kept token is deleted.
+#[tauri::command]
+fn github_disconnect(desktop: State<'_, Desktop>) -> Result<github::GithubStatus, String> {
+    github::remove_token(desktop.store.data_dir())?;
+    Ok(github::status(desktop.store.data_dir()))
+}
+
+/// The connected account's repositories, private ones too, for the clone picker.
+#[tauri::command]
+async fn github_repos(desktop: State<'_, Desktop>) -> Result<Vec<github::Repo>, String> {
+    let file = github::read_token(desktop.store.data_dir()).ok_or("Connect GitHub first (Settings › Account).")?;
+    github::repos(&file.token).await
+}
+
+/// Clones `full_name` into a new folder in `parent` (hardened: `github::clone`), and opens it as a new space.
+#[tauri::command]
+async fn github_clone(desktop: State<'_, Desktop>, full_name: String, parent: String) -> Result<AppInfo, String> {
+    let file = github::read_token(desktop.store.data_dir()).ok_or("Connect GitHub first (Settings › Account).")?;
+    let path = github::clone(file.token, full_name, PathBuf::from(parent)).await?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
+    create_space(desktop, name, path.display().to_string())
 }
 
 /// Setup's shortcut beside Choose folder: a new `~/Nebula` (made if it isn't there) as the first space's folder.
@@ -5087,6 +5192,7 @@ pub fn run() {
                 notices: Mutex::new(watchdog::take_notices(&data)),
                 started_on: Mutex::default(),
                 picks: Default::default(),
+                github_device: Mutex::default(),
                 started_mode: Mutex::default(),
                 reports: teams::TeamReports::default(),
                 grant_expiries: Mutex::default(),
@@ -5137,6 +5243,14 @@ pub fn run() {
             app_info,
             set_root,
             set_root_new,
+            github_status,
+            github_connect_start,
+            github_connect_wait,
+            github_connect_cancel,
+            github_use_gh,
+            github_disconnect,
+            github_repos,
+            github_clone,
             root_up,
             enter_folder,
             create_space,

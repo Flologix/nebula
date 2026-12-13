@@ -5796,3 +5796,56 @@ button.space {
   font-size: 11px;
   padding: 0 4px;
 }
+
+/* GitHub (Settings › Account, and the spaces menu's Clone from GitHub). */
+.github-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.github-user-code {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: var(--r);
+  background: var(--bg-2);
+}
+
+.github-repos {
+  display: grid;
+  gap: 2px;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.github-repo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--r);
+  background: none;
+  color: var(--tx);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.github-repo:hover:not(:disabled) {
+  background: var(--bg-2);
+}
+
+.github-repo-about {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-card > p {
+  margin: 0;
+  padding: 8px 14px 10px;
+}
