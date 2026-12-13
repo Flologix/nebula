@@ -55,7 +55,7 @@ pub fn refusal(running: usize, adding: usize, paid: bool) -> Option<String> {
     }
     Some(if adding > 1 {
         format!(
-            "{REFUSAL_START} {FREE_AGENTS} agents at once: this team has {adding}, and {running} already run. Stop some, start a smaller team, or go Pro for unlimited ({PRICING_URL})."
+            "{REFUSAL_START} {FREE_AGENTS} agents at once, and each team member counts: this team has {adding}, and {running} already run. Teams beyond that need Pro ({PRICING_URL}), or stop some agents and start a smaller team."
         )
     } else {
         format!("{REFUSAL_START} {FREE_AGENTS} agents at once. Stop one, or go Pro for unlimited ({PRICING_URL}).")
@@ -106,7 +106,7 @@ mod tests {
     fn a_team_is_checked_whole_before_anything_starts() {
         assert_eq!(refusal(0, 3, false), None, "a lead and two workers fit");
         let why = refusal(1, 3, false).unwrap();
-        assert!(why.contains("this team has 3") && why.contains("1 already run"), "{why}");
+        assert!(why.contains("this team has 3") && why.contains("1 already run") && why.contains("need Pro"), "{why}");
         assert_eq!(refusal(5, 6, true), None);
     }
 
