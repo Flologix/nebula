@@ -66,6 +66,7 @@ export function ChatView({
   state,
   chatId,
   onOpenSettings,
+  onOpenActivity,
   onGone,
   onSwitched,
 }: {
@@ -88,6 +89,8 @@ export function ChatView({
   chatId?: string | null;
   /** Settings, from an error that a key there would fix (the Marv plan's allowance used up). */
   onOpenSettings?: () => void;
+  /** Activity: what runs, each with Stop (Free's agent limit sends people there). */
+  onOpenActivity?: () => void;
   /** The chat is gone (its worktree merged or discarded). */
   onGone?: () => void;
   /** The chat now runs another agent: its connection starts again. */
@@ -345,7 +348,7 @@ export function ChatView({
       </header>
 
       {terminal && chatId ? (
-        <ChatTerminal key={`${chatId}:${chat.harness ?? "marv"}`} chat={chat} chatId={chatId} />
+        <ChatTerminal key={`${chatId}:${chat.harness ?? "marv"}`} chat={chat} chatId={chatId} onOpenActivity={onOpenActivity} />
       ) : terminal ? (
         <main className="scroll">
           <div className="column">{empty}</div>
@@ -554,7 +557,10 @@ export function ChatView({
 /** The chat: its agent's own interface in a terminal (Marv, Claude Code, Codex, OpenCode…), on the chat's conversation,
  * with its own models, providers and prompts. Marv's own cards (a mesh wire the agent's marv-mesh tools asked for, a
  * budget's limit) show over its top, leaving its size alone. Leaving the chat leaves it running; quitting the agent ends it. */
-function ChatTerminal({ chat, chatId }: { chat: Chat; chatId: string }) {
+/** A start refused by Free's agent limit (`agent_limit::REFUSAL_START`), not a failure. */
+const agentLimit = (error: string) => error.startsWith("Free runs");
+
+function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: string; onOpenActivity?: () => void }) {
   const [state, setState] = useState<"starting" | "running" | "ended" | { error: string }>("starting");
   const [run, setRun] = useState(0);
   const agent = harnessTitle(chat.harness);
@@ -646,11 +652,34 @@ function ChatTerminal({ chat, chatId }: { chat: Chat; chatId: string }) {
       {typeof state === "object" ? (
         <section className="empty term-exited">
           <Martian size={48} className="toon" />
-          <h1>{agent} couldn't start</h1>
-          <p className="notice error">{state.error}</p>
-          <button className="term-again" onClick={again}>
-            Try again
-          </button>
+          {agentLimit(state.error) ? (
+            // Free's agent limit (`agent_limit.rs`): what runs keeps running; stop one, or the paid plan.
+            <>
+              <h1>{agent} is waiting for a free slot</h1>
+              <p className="notice">{state.error}</p>
+              <div className="term-limit-actions">
+                {onOpenActivity && (
+                  <button className="btn" onClick={onOpenActivity}>
+                    See what's running
+                  </button>
+                )}
+                <button className="btn" onClick={() => void desktop.openUrl("https://www.flologixai.com/nebula")}>
+                  See plans
+                </button>
+                <button className="btn primary" onClick={again}>
+                  Start it now
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <h1>{agent} couldn't start</h1>
+              <p className="notice error">{state.error}</p>
+              <button className="term-again" onClick={again}>
+                Try again
+              </button>
+            </>
+          )}
         </section>
       ) : (
         <TermView

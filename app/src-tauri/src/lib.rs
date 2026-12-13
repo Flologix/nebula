@@ -4,6 +4,7 @@
 //! events, through Tauri commands and a channel instead of a WebSocket.
 
 mod agent_detect;
+mod agent_limit;
 mod agent_usage;
 mod applog;
 mod apps;
@@ -2032,6 +2033,20 @@ async fn chat_terminal_open(app: AppHandle, id: String, cols: u16, rows: u16, on
 /// its mesh tools. Nothing loads the chat headless while it runs (one process per conversation). Its turns reach
 /// Activity: Claude Code's through its hooks, with its cost (`terminal_events`), any other agent's from its terminal's
 /// output (working while it draws).
+/// The chats whose agent runs now (`agent_limit::count_running`): a live terminal, not a plain Terminal chat.
+fn running_agents(desktop: &Desktop, terminals: &terminals::Terminals) -> usize {
+    let chats = desktop.chats();
+    agent_limit::count_running(
+        chats.iter().map(|c| {
+            (
+                c.id.as_str(),
+                marv_web::terminal_agents::for_chat(c.harness.as_deref()).kind != marv_web::terminal_agents::Kind::Shell,
+            )
+        }),
+        |id| terminals.running(&format!("chat:{id}")),
+    )
+}
+
 fn start_chat_terminal(
     app: &AppHandle,
     id: &str,
@@ -2067,6 +2082,14 @@ fn start_chat_terminal(
             env: Vec::new(),
         };
         return terminals.open_with(key, unused, cols, rows, on_data, None, None);
+    }
+    // Free runs `agent_limit::FREE_AGENTS` agents at once: this start (opening, waking, a delegate, a team member)
+    // is refused past it, and nothing that runs is stopped. A plain Terminal chat isn't an agent.
+    if agent.kind != marv_web::terminal_agents::Kind::Shell
+        && let Some(why) =
+            agent_limit::refusal(running_agents(&desktop, &terminals), 1, agent_limit::paid(&marv_dir(), now_ms() / 1000))
+    {
+        return Err(why);
     }
     let dir = check_chat_root(&chat.folder).map_err(|e| format!("This chat's folder: {e}"))?;
     // This start owns the chat's terminal: an older one's `ended`, whenever it comes, leaves the chat's state alone.
@@ -3912,6 +3935,14 @@ async fn start_team(
     spec: teams::TeamSpec,
 ) -> Result<teams::Started, String> {
     needs_account()?;
+    // The whole team against the agent limit before any of it starts: never half a team.
+    if let Some(why) = agent_limit::refusal(
+        running_agents(&desktop, &app.state::<terminals::Terminals>()),
+        spec.members.len(),
+        agent_limit::paid(&marv_dir(), now_ms() / 1000),
+    ) {
+        return Err(why);
+    }
     let full = desktop.full(&folder)?;
     let dir = check_root(&full)?;
     let host = AppTeams { desktop: &desktop, folder: full };

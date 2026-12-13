@@ -930,6 +930,7 @@ function Desktop() {
           onSend={(text) => void send(text)}
           chatId={chatId}
           onOpenSettings={() => setPlace("settings")}
+          onOpenActivity={() => setPlace("activity")}
           left={
             <button className="icon-btn" title={`${collapsed ? "Show" : "Hide"} folders (${MAC ? "⌘B" : "ctrl+b"})`} onClick={() => setCollapsed((c) => !c)}>
               {collapsed ? "»" : "«"}

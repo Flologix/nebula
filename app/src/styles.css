@@ -5849,3 +5849,11 @@ button.space {
   margin: 0;
   padding: 8px 14px 10px;
 }
+
+/* Free's agent limit, where a chat's agent couldn't start (ChatView). */
+.term-limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
