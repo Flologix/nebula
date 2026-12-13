@@ -5857,3 +5857,21 @@ button.space {
   justify-content: center;
   gap: 8px;
 }
+.term-limit-running {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.term-limit-running li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--ui-2);
+  border-radius: 8px;
+  text-align: left;
+}

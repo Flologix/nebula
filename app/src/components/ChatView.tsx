@@ -579,6 +579,13 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
   const deliver = () => (setMailError(null), desktop.chatDeliverMail(chatId).catch((e) => setMailError(String(e))));
   const key = `chat:${chatId}`;
   const again = () => (forgetTerm(key), setState("starting"), setRun((n) => n + 1));
+  // Refused by Free's agent limit: the agents that run, each with End, which frees its place and starts this one.
+  const limited = typeof state === "object" && agentLimit(state.error);
+  const [runningAgents, setRunningAgents] = useState<{ id: string; title: string; harness?: string | null }[]>([]);
+  useEffect(() => {
+    if (limited) desktop.runningAgentChats().then(setRunningAgents, () => {});
+  }, [limited]);
+  const endAndStart = (id: string) => void desktop.stopChat(id).then(again, (e) => setState({ error: String(e) }));
   // A Marv started before another provider was set up stays on the old one (it reads its config at start): said here.
   const [said, setSaid] = useState<string | null>(null);
   const isMarv = (chat.harness ?? "marv") === "marv";
@@ -657,6 +664,20 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
             <>
               <h1>{agent} is waiting for a free slot</h1>
               <p className="notice">{state.error}</p>
+              {runningAgents.length > 0 && (
+                <ul className="term-limit-running">
+                  {runningAgents.map((r) => (
+                    <li key={r.id}>
+                      <span className="grow">
+                        {r.title || harnessTitle(r.harness)} <span className="faint">· {harnessTitle(r.harness)}</span>
+                      </span>
+                      <button className="btn" title="Ends its agent (its conversation is kept) and starts this one" onClick={() => endAndStart(r.id)}>
+                        End it and start {agent}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="term-limit-actions">
                 {onOpenActivity && (
                   <button className="btn" onClick={onOpenActivity}>
@@ -666,8 +687,8 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
                 <button className="btn" onClick={() => void desktop.openUrl("https://www.flologixai.com/nebula")}>
                   See plans
                 </button>
-                <button className="btn primary" onClick={again}>
-                  Start it now
+                <button className="btn" onClick={again}>
+                  Try again
                 </button>
               </div>
             </>

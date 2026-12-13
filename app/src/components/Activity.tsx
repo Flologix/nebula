@@ -75,6 +75,11 @@ function Row({ row, chat: record, onOpen, onDone }: { row: AgentRow; chat?: Chat
     }
     onDone();
   }
+  async function end() {
+    if (!chat) return;
+    await desktop.stopChat(chat).catch((e) => void say(String(e), { title: "Nebula", kind: "error" }));
+    onDone();
+  }
   // Its real process (a terminal agent's, with everything it runs), measured by the operating system.
   const procs = (row.live.processes ?? []).filter((p) => p.alive !== false);
   const cpu = procs.some((p) => p.cpu_pct !== undefined) ? `${procs.reduce((n, p) => n + (p.cpu_pct ?? 0), 0)}%` : "—";
@@ -109,6 +114,11 @@ function Row({ row, chat: record, onOpen, onDone }: { row: AgentRow; chat?: Chat
         {chat && (
           <button className="icon-btn danger" title="Stop its turn now" onClick={() => void signal("stop")}>
             ■
+          </button>
+        )}
+        {chat && (
+          <button className="icon-btn danger" title="End its agent: the process closes, its conversation is kept (opening the chat continues it)" onClick={() => void end()}>
+            ✕
           </button>
         )}
       </td>

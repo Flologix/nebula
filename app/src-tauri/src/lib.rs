@@ -3133,11 +3133,30 @@ fn close_chat(desktop: State<'_, Desktop>, id: String) {
     desktop.live.close(&id);
 }
 
-/// Ends a running chat: it leaves the mesh (a rule doesn't bring it back this run). Opening it again continues the
-/// conversation.
+/// Ends a running chat: it leaves the mesh (a rule doesn't bring it back this run), and a terminal agent's process ends
+/// with everything it started, which frees its place under Free's agent limit (leaving the terminal running kept
+/// counting it, so Stop freed nothing). Opening it again continues the conversation.
 #[tauri::command]
-fn stop_chat(desktop: State<'_, Desktop>, id: String) {
+fn stop_chat(desktop: State<'_, Desktop>, terminals: State<'_, terminals::Terminals>, id: String) {
     desktop.live.stop(&id);
+    if !terminals.close_chats(std::slice::from_ref(&id)).is_empty() {
+        desktop.live.terminal_closed(&id);
+    }
+}
+
+/// The chats whose agent runs now, as Free's agent limit counts them ([`running_agents`]): the limit screen lists them
+/// to end one.
+#[tauri::command]
+fn running_agent_chats(desktop: State<'_, Desktop>, terminals: State<'_, terminals::Terminals>) -> Vec<Value> {
+    desktop
+        .chats()
+        .into_iter()
+        .filter(|c| {
+            marv_web::terminal_agents::for_chat(c.harness.as_deref()).kind != marv_web::terminal_agents::Kind::Shell
+                && terminals.running(&format!("chat:{}", c.id))
+        })
+        .map(|c| serde_json::json!({ "id": c.id, "title": c.title, "harness": c.harness }))
+        .collect()
 }
 
 /// The running chats, for the sidebar: busy, and how many approvals wait.
@@ -5353,6 +5372,7 @@ pub fn run() {
             chat_message,
             close_chat,
             stop_chat,
+            running_agent_chats,
             live_chats,
             write_overlaps,
             chat_files,

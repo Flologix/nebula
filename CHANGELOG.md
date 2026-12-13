@@ -6,6 +6,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ## [Unreleased]
 
+### Fixed
+
+- Marv desktop: **Stop ends a terminal agent, so it frees its place under Free's limit.** The sidebar's Stop left the agent's terminal running, still counted as one of the 3. Stop now ends the process (its conversation is kept); the limit screen lists the running agents with End it and start, and "Start it now" became "Try again"; Activity's rows have ✕ to end an agent beside ■ (stop the turn).
+
 ### Changed
 
 - Marv desktop: **Free runs 3 agents at once; any paid plan runs unlimited.** One subscription covers the desktop and Nebula Cloud. A 4th agent (opening, waking a sleeping chat, a delegate) waits with "Free runs 3 agents at once. Stop one, or go Pro for unlimited", See what's running and See plans; nothing that runs is ever stopped. Each team member counts, and a team that would pass 3 is refused before any of it starts. Plain Terminal chats don't count. Checked offline against the account's signed licence; any paid plan, an expired one counts as Free.

@@ -814,6 +814,7 @@ export const desktop = {
   defaultPermissions: () => invoke<string>("default_permissions"),
   /** Ends a chat running in the background: it leaves the mesh. Opening it again continues it. */
   stopChat: (id: string) => invoke<void>("stop_chat", { id }),
+  runningAgentChats: () => invoke<{ id: string; title: string; harness?: string | null }[]>("running_agent_chats"),
   /** The running chats (#155), shown or not. */
   liveChats: () => invoke<LiveChat[]>("live_chats"),
   /** Runtime-kernel §14.4: chats editing the same files as another live chat (last 30 minutes). Shown, never scheduled. */
