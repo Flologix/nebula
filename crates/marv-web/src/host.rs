@@ -149,7 +149,8 @@ pub enum Harness {
     Marv,
     /// The person's own `claude` (`crate::claude_code`).
     ClaudeCode,
-    /// An agent that speaks ACP (`crate::acp`, phase 4): OpenCode, Gemini CLI, Antigravity.
+    /// An agent that speaks ACP (`crate::acp`, phase 4): OpenCode, Gemini CLI, Antigravity, Grok Build, GitHub Copilot,
+    /// Hermes.
     Acp(crate::acp::Preset),
 }
 

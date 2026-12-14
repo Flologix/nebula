@@ -173,8 +173,32 @@ pub const AGENTS: &[Agent] = &[
         lead: &[],
         kind: Kind::Known,
     },
-    // From herdr's list of terminal agents. Those whose way to continue isn't known for sure start afresh each time
-    // (a wrong flag would stop them starting at all).
+    // Grok Build (xAI's own CLI; Cursor's was folded into it on 2026-11-30), GitHub Copilot and Hermes, beside the
+    // agents Nebula Cloud runs. Grok and Hermes start afresh: their way to continue isn't known for sure.
+    Agent {
+        id: "grok",
+        title: "Grok Build",
+        program: "grok",
+        resume: Resume::Fresh,
+        config: &[".grok"],
+        env: &["GROK_", "XAI_"],
+        install: "https://x.ai/cli",
+        winget: None,
+        lead: &[],
+        kind: Kind::Known,
+    },
+    Agent {
+        id: "copilot",
+        title: "GitHub Copilot",
+        program: "copilot",
+        resume: Resume::Latest(&["--continue"]),
+        config: &[".copilot"],
+        env: &["COPILOT_", "GH_", "GITHUB_"],
+        install: "https://github.com/github/copilot-cli",
+        winget: Some("GitHub.Copilot"),
+        lead: &[],
+        kind: Kind::Known,
+    },
     Agent {
         id: "hermes",
         title: "Hermes",
@@ -187,6 +211,8 @@ pub const AGENTS: &[Agent] = &[
         lead: &[],
         kind: Kind::Known,
     },
+    // From herdr's list of terminal agents. Those whose way to continue isn't known for sure start afresh each time
+    // (a wrong flag would stop them starting at all).
     Agent {
         id: "amp",
         title: "Amp",
@@ -208,18 +234,6 @@ pub const AGENTS: &[Agent] = &[
         env: &["FACTORY_"],
         install: "https://factory.ai",
         winget: None,
-        lead: &[],
-        kind: Kind::Known,
-    },
-    Agent {
-        id: "copilot",
-        title: "Copilot CLI",
-        program: "copilot",
-        resume: Resume::Latest(&["--continue"]),
-        config: &[".copilot"],
-        env: &["COPILOT_", "GH_", "GITHUB_"],
-        install: "https://github.com/github/copilot-cli",
-        winget: Some("GitHub.Copilot"),
         lead: &[],
         kind: Kind::Known,
     },
@@ -291,18 +305,6 @@ pub const AGENTS: &[Agent] = &[
         config: &[".qoder"],
         env: &["QODER_"],
         install: "https://qoder.com/cli",
-        winget: None,
-        lead: &[],
-        kind: Kind::Known,
-    },
-    Agent {
-        id: "grok",
-        title: "Grok CLI",
-        program: "grok",
-        resume: Resume::Fresh,
-        config: &[".grok"],
-        env: &["GROK_", "XAI_"],
-        install: "https://github.com/superagent-ai/grok-cli",
         winget: None,
         lead: &[],
         kind: Kind::Known,
@@ -473,9 +475,13 @@ fn find_own_program(program: &str) -> Option<PathBuf> {
     locate(program)
 }
 
-/// Where `program` is: on the `PATH`, else where installers put it in the home (`~/.local/bin`, mise's shims).
+/// Where `program` is: on the `PATH`, else where installers put it in the home (`~/.local/bin`, mise's shims, Grok
+/// Build's `~/.grok/bin`).
 pub fn locate(program: &str) -> Option<PathBuf> {
-    marv_session::paths::find_program(program, &[".local/bin", ".local/share/mise/shims", ".bun/bin", ".npm-global/bin"])
+    marv_session::paths::find_program(
+        program,
+        &[".local/bin", ".local/share/mise/shims", ".bun/bin", ".npm-global/bin", ".grok/bin"],
+    )
 }
 
 /// Windows: `program` in the folder winget installed package `id` into (`%LOCALAPPDATA%\Microsoft\WinGet\Packages\

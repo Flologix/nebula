@@ -1,6 +1,8 @@
 //! Chats run by agents that speak the Agent Client Protocol (the harness plan, phase 4): OpenCode (`opencode acp`),
-//! Gemini CLI (`gemini --acp`) and Antigravity (`agy acp`), each the person's own install and login. ACP is JSON-RPC
-//! 2.0 over the agent's stdio (one message per line); Marv is the client.
+//! Gemini CLI (`gemini --acp`), Antigravity (`agy acp`), Grok Build (`grok agent stdio`), GitHub Copilot
+//! (`copilot --acp --stdio`) and Hermes (`hermes acp`), each the person's own install and login. ACP is JSON-RPC 2.0
+//! over the agent's stdio (one message per line); Marv is the client. The last three match Nebula Cloud's agents; each
+//! answered an ACP `initialize` there (2026-12-14).
 //!
 //! - `initialize`, then `session/new` (cwd = the chat's folder; the Marv mesh as a stdio MCP server when the chat is on
 //!   it) or, for a saved chat whose agent can, `session/load`, whose replayed history the page already has. The
@@ -45,10 +47,14 @@ pub enum Preset {
     OpenCode,
     Gemini,
     Antigravity,
+    Grok,
+    Copilot,
+    Hermes,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::OpenCode, Preset::Gemini, Preset::Antigravity];
+    pub const ALL: [Preset; 6] =
+        [Preset::OpenCode, Preset::Gemini, Preset::Antigravity, Preset::Grok, Preset::Copilot, Preset::Hermes];
 
     /// Its name in a chat record and on the page.
     pub fn name(self) -> &'static str {
@@ -56,6 +62,9 @@ impl Preset {
             Self::OpenCode => "opencode",
             Self::Gemini => "gemini",
             Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
+            Self::Copilot => "copilot",
+            Self::Hermes => "hermes",
         }
     }
 
@@ -69,6 +78,9 @@ impl Preset {
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini CLI",
             Self::Antigravity => "Antigravity",
+            Self::Grok => "Grok Build",
+            Self::Copilot => "GitHub Copilot",
+            Self::Hermes => "Hermes",
         }
     }
 
@@ -78,6 +90,9 @@ impl Preset {
             Self::OpenCode => "opencode",
             Self::Gemini => "gemini",
             Self::Antigravity => "agy",
+            Self::Grok => "grok",
+            Self::Copilot => "copilot",
+            Self::Hermes => "hermes",
         }
     }
 
@@ -86,6 +101,9 @@ impl Preset {
             Self::OpenCode => &["acp"],
             Self::Gemini => &["--acp"],
             Self::Antigravity => &["acp"],
+            Self::Grok => &["agent", "stdio"],
+            Self::Copilot => &["--acp", "--stdio"],
+            Self::Hermes => &["acp"],
         }
     }
 
@@ -99,6 +117,13 @@ impl Preset {
             Self::Antigravity => {
                 "Install the Antigravity CLI from https://antigravity.google, then sign in once in a terminal (`agy`)."
             }
+            Self::Grok => {
+                "Install it (`curl -fsSL https://x.ai/cli/install.sh | bash`), then sign in once in a terminal (`grok login`)."
+            }
+            Self::Copilot => "Install it (`npm i -g @github/copilot`), then sign in once in a terminal (`copilot login`).",
+            Self::Hermes => {
+                "Install it (`pip install 'hermes-agent[acp]'`, Python 3.11 to 3.13), then set it up once in a terminal (`hermes setup`)."
+            }
         };
         format!("{} isn't installed here (no `{}` on your PATH). {how}", self.title(), self.program())
     }
@@ -110,6 +135,9 @@ impl Preset {
             Self::OpenCode => &[".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
             Self::Gemini => &[".gemini"],
             Self::Antigravity => &[".gemini", ".antigravity", ".config/antigravity"],
+            Self::Grok => &[".grok"],
+            Self::Copilot => &[".copilot"],
+            Self::Hermes => &[".hermes"],
         };
         rel.iter().map(|r| home.join(r)).filter(|p| p.exists()).collect()
     }
@@ -121,6 +149,9 @@ impl Preset {
         let rel: &[&str] = match self {
             Self::OpenCode => &[".config/opencode", ".local/share/opencode"],
             Self::Gemini | Self::Antigravity => &[".gemini"],
+            Self::Grok => &[".grok"],
+            Self::Copilot => &[".copilot"],
+            Self::Hermes => &[".hermes"],
         };
         for r in rel {
             let _ = std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(home.join(r));
@@ -132,6 +163,11 @@ impl Preset {
         match self {
             Self::OpenCode => &["OPENCODE_"],
             Self::Gemini | Self::Antigravity => &["GEMINI_", "GOOGLE_"],
+            Self::Grok => &["GROK_", "XAI_"],
+            // A fine-grained token with Copilot Requests (classic `ghp_` tokens are refused).
+            Self::Copilot => &["COPILOT_", "GH_TOKEN", "GITHUB_TOKEN"],
+            // Model-agnostic: it runs on the person's own provider key, OpenRouter's on Cloud.
+            Self::Hermes => &["HERMES_", "OPENROUTER_"],
         }
     }
 
@@ -144,8 +180,8 @@ impl Preset {
         }
     }
 
-    /// Whether Marv can set its yolo (`own_env`). Gemini CLI's and Antigravity's ACP modes aren't checked here yet: they
-    /// ask by their own settings, and a chat set to yolo says so.
+    /// Whether Marv can set its yolo (`own_env`). The other agents' ACP modes aren't checked here yet: they ask by their
+    /// own settings, and a chat set to yolo says so.
     pub fn takes_yolo(self) -> bool {
         matches!(self, Self::OpenCode)
     }
@@ -957,6 +993,9 @@ mod tests {
         assert_eq!((Preset::OpenCode.program(), Preset::OpenCode.args()), ("opencode", &["acp"][..]));
         assert_eq!((Preset::Gemini.program(), Preset::Gemini.args()), ("gemini", &["--acp"][..]));
         assert_eq!((Preset::Antigravity.program(), Preset::Antigravity.args()), ("agy", &["acp"][..]));
+        assert_eq!((Preset::Grok.program(), Preset::Grok.args()), ("grok", &["agent", "stdio"][..]));
+        assert_eq!((Preset::Copilot.program(), Preset::Copilot.args()), ("copilot", &["--acp", "--stdio"][..]));
+        assert_eq!((Preset::Hermes.program(), Preset::Hermes.args()), ("hermes", &["acp"][..]));
         assert!(OPENCODE_ASKS.contains(r#""bash":"ask""#) && OPENCODE_ASKS.contains(r#""edit":"ask""#));
     }
 

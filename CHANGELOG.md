@@ -6,6 +6,10 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ## [Unreleased]
 
+### Added
+
+- Marv desktop: **Grok Build, GitHub Copilot and Hermes** as agents, matching Nebula Cloud: ACP presets (`grok agent stdio`, `copilot --acp --stdio`, `hermes acp`) with install hints, config folders and env prefixes; the terminal agents are renamed Grok Build (install from x.ai/cli, found in `~/.grok/bin` too) and GitHub Copilot, and listed after Antigravity. See plans and the agent limit's link open https://www.flologixai.com/nebula/cloud.
+
 ### Fixed
 
 - Marv desktop: **Stop ends a terminal agent, so it frees its place under Free's limit.** The sidebar's Stop left the agent's terminal running, still counted as one of the 3. Stop now ends the process (its conversation is kept); the limit screen lists the running agents with End it and start, and "Start it now" became "Try again"; Activity's rows have ✕ to end an agent beside ■ (stop the turn).

@@ -2,7 +2,7 @@
 // be tested without a window. The server's words reach the page as plain text only (React escapes them).
 
 // Nebula's page until plans launch: its /nebula/pricing page is still parked.
-export const PRICING_URL = "https://www.flologixai.com/nebula";
+export const PRICING_URL = "https://www.flologixai.com/nebula/cloud";
 
 export interface PlanAllowance {
   limitUsd: number;

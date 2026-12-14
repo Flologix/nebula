@@ -28,7 +28,7 @@ import { Settings } from "./Settings";
 import { TermView, forgetTerm } from "./TermView";
 import { say } from "../lib/dialog";
 import { LINUX } from "../lib/platform";
-import { allowanceText, isAllowanceError, nextReset } from "../lib/plan";
+import { PRICING_URL, allowanceText, isAllowanceError, nextReset } from "../lib/plan";
 import { wirePairTarget } from "../lib/transcript";
 
 // Voxtype's key is the Omarchy desktop's: named only where it exists.
@@ -684,7 +684,7 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
                     See what's running
                   </button>
                 )}
-                <button className="btn" onClick={() => void desktop.openUrl("https://www.flologixai.com/nebula")}>
+                <button className="btn" onClick={() => void desktop.openUrl(PRICING_URL)}>
                   See plans
                 </button>
                 <button className="btn" onClick={again}>

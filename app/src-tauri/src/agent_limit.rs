@@ -21,8 +21,8 @@ use std::path::Path;
 /// side, or a small team) while the many-agent work Nebula is for is the paid plan's. One number, here.
 pub const FREE_AGENTS: usize = 3;
 
-/// Where the refusal sends people for the paid plan.
-pub const PRICING_URL: &str = "https://www.flologixai.com/nebula";
+/// Where the refusal sends people for the paid plan: Nebula Cloud's page, where the plans (desktop included) are sold.
+pub const PRICING_URL: &str = "https://www.flologixai.com/nebula/cloud";
 
 /// What a refused start says; the page knows a limit refusal by this opening (`agentLimit` in ChatView).
 pub const REFUSAL_START: &str = "Free runs";

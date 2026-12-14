@@ -9,6 +9,9 @@ export const HARNESS_TITLES: Record<string, string> = {
   "cursor-agent": "Cursor Agent",
   crush: "Crush",
   antigravity: "Antigravity",
+  grok: "Grok Build",
+  copilot: "GitHub Copilot",
+  hermes: "Hermes",
 };
 
 /** The names of the agents `terminal_agents` lists, by id: your own (Settings > Agents, `own-…`) and the known ones
@@ -32,6 +35,9 @@ export const HARNESS_INSTALL: Record<string, string> = {
   opencode: "get it from opencode.ai; it runs free models with no sign-in, or sign in with opencode auth login",
   gemini: "npm i -g @google/gemini-cli, then sign in once with gemini in a terminal",
   antigravity: "get the Antigravity CLI from antigravity.google, then sign in once with agy in a terminal",
+  grok: "curl -fsSL https://x.ai/cli/install.sh | bash, then sign in once with grok login in a terminal",
+  copilot: "npm i -g @github/copilot, then sign in once with copilot login in a terminal",
+  hermes: "pip install hermes-agent (Python 3.11 to 3.13), then hermes setup once in a terminal",
 };
 
 /** How much a chat's agent may do without asking (marv_web::terminal_agents::Permissions), the same four for every
