@@ -546,8 +546,10 @@ async fn a_silent_peer_greys_then_drops() {
     let alpha = marv("alpha", mesh.path(), "/work/alpha", timings);
     alpha.radio.turn_on().await;
     let mut probe = Probe::new(mesh.path(), "probe", "alpha");
-    assert_eq!(answered(&probe.join(json!({"from": "probe", "presence": presence("probe", "working")}))), "ok");
+    // Timed from before the join is sent: alpha's clock starts when it receives it, and a busy machine can answer
+    // well after that (CI saw the drop "early" when this was taken after the answer).
     let joined = Instant::now();
+    assert_eq!(answered(&probe.join(json!({"from": "probe", "presence": presence("probe", "working")}))), "ok");
     until("probe working", 5, || alpha.radio.roster().first().is_some_and(|e| e.state == RosterState::Working)).await;
     until("probe silent", 5, || alpha.radio.roster().first().is_some_and(|e| e.state == RosterState::Silent)).await;
     assert!(joined.elapsed() >= Duration::from_millis(400));
@@ -623,7 +625,7 @@ async fn finish(mut turn: Turn) -> Vec<SessionEvent> {
 }
 
 fn users(history: &[ChatTurn]) -> Vec<String> {
-    history.iter().filter_map(|t| if let ChatTurn::User { text } = t { Some(text.clone()) } else { None }).collect()
+    history.iter().filter_map(|t| if let ChatTurn::User { text, .. } = t { Some(text.clone()) } else { None }).collect()
 }
 
 fn tool_results(history: &[ChatTurn]) -> Vec<String> {
@@ -1946,6 +1948,7 @@ async fn open_requests_survive_compaction_and_resume() {
             text: format!(
                 "<radio-message from=\"alpha\" kind=\"request\" id=\"{id}\" by=\"user\">\nmigrate the db\n</radio-message>"
             ),
+            images: vec![],
         },
         ChatTurn::Assistant { text: "Migrating…".into(), tool_calls: vec![], reasoning: None },
     ];
@@ -1963,6 +1966,8 @@ async fn open_requests_survive_compaction_and_resume() {
     until("the report", 5, || reports_for(&alpha, &id).len() == 1).await;
     assert_eq!(reports_for(&alpha, &id)[0].text, "Migrated the db.");
     assert!(b.radio_requests().is_empty());
+    // The turn's delayed save lands before the store's folder goes, not after it (CI's temp-folder check).
+    b.close().await;
 }
 
 /// **A Marv leaving mid-request reports `failed`** (§7.3): beta leaves the radio while its turn works on alpha's

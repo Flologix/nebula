@@ -2,7 +2,7 @@
 //! `src/config/config.ts` (and `providerFactory` from `src/provider/factory.ts`, which needs `resolve_config`).
 //!
 //! Two layers, later wins: `~/.marv/config.json` (validated, written 0600 because it can hold the API keys), then env
-//! vars (`OPENROUTER_API_KEY`, `ZAI_API_KEY`, `KIMI_API_KEY`, `DEEPSEEK_API_KEY`, `QWEN_API_KEY`, `MARV_MODEL`, `OLLAMA_HOST`, `MARV_MAX_STEPS`). [`FileConfig`] is what's on disk;
+//! vars (`OPENROUTER_API_KEY`, `ZAI_API_KEY`, `KIMI_API_KEY`, `DEEPSEEK_API_KEY`, `QWEN_API_KEY`, `ANTHROPIC_API_KEY`, `MARV_MODEL`, `OLLAMA_HOST`, `MARV_MAX_STEPS`; web_search's `BRAVE_API_KEY`, `TAVILY_API_KEY`). [`FileConfig`] is what's on disk;
 //! [`resolve_config`] produces the [`Config`] the app runs on.
 //!
 //! **Security (docs/SECURITY.md):** the config folder comes only from `~/.marv` or `MARV_CONFIG_DIR` *in the real
@@ -129,6 +129,14 @@ pub fn preset(kind: ProviderKind) -> Preset {
             key_url: Some("modelstudio.console.alibabacloud.com"),
             default_model: marv_provider::models::QWEN_CODING_MODELS[0].0,
         },
+        // #276: Anthropic's Messages API with the person's own key; always Anthropic's own host (`baseUrl` is ignored).
+        ProviderKind::Anthropic => Preset {
+            label: "Anthropic",
+            base_url: marv_provider::anthropic::API_BASE_URL,
+            key_env: Some("ANTHROPIC_API_KEY"),
+            key_url: Some("console.anthropic.com/settings/keys"),
+            default_model: marv_provider::anthropic::DEFAULT_MODEL,
+        },
         // #278: a GGUF file on this machine, through a llama-server Marv starts; the model is the file's path.
         ProviderKind::LlamaCpp => {
             Preset { label: "llama.cpp (local)", base_url: "", key_env: None, key_url: None, default_model: "" }
@@ -169,6 +177,8 @@ pub struct FileConfig {
     pub deepseek_api_key: Option<String>,
     /// `qwenApiKey`: the Qwen Coding Plan key (`sk-sp-…`).
     pub qwen_api_key: Option<String>,
+    /// `anthropicApiKey` (#276): the Anthropic API key (`sk-ant-…`).
+    pub anthropic_api_key: Option<String>,
     /// Overrides the preset endpoint, e.g. Ollama on another machine.
     pub base_url: Option<String>,
     pub thinking: Option<bool>,
@@ -197,6 +207,9 @@ pub struct FileConfig {
     pub checkpoints: Option<bool>,
     /// Session-start hooks (#108). Read only from this file, the user's own: no project file ever fills it.
     pub hooks: Option<crate::hooks::Hooks>,
+    /// `statusLine` (#312): the command whose output fills the TUI's status bar. Like `hooks`, read only from this
+    /// file, the user's own.
+    pub status_line: Option<crate::statusline::StatusLine>,
     /// After a turn, suggest the next message in the empty prompt (default on; Tab takes it).
     pub suggestions: Option<bool>,
     /// `smallModel`: the model for Marv's own side jobs (the next-step suggestion) and for agent types that say
@@ -233,6 +246,110 @@ pub struct FileConfig {
     /// `herdr.peers` (#74): how many panes the Herdr door may open (commands and spawned workers) per session
     /// (default [`DEFAULT_HERDR_PEERS`], at most [`MAX_HERDR_PEERS`]; 0: none). The user's own file only.
     pub herdr_peers: Option<u32>,
+    /// `braveApiKey` (#302): the Brave Search API key, for web_search. Sent to Brave's API only.
+    pub brave_api_key: Option<String>,
+    /// `tavilyApiKey` (#302): the Tavily key, for web_search. Sent to Tavily's API only.
+    pub tavily_api_key: Option<String>,
+    /// `webSearch` (#302): which backend web_search uses and where a SearXNG instance is.
+    pub web_search: Option<WebSearchSetting>,
+    /// `notify` (#324): where Marv's notifications go (desktop, bell, webhook, ntfy) and when. Read only from this
+    /// file, the user's own: a project's never sets a sink (`hooks::project_hooks_refusal` notes and ignores it).
+    pub notify: Option<crate::notify::NotifySettings>,
+    /// `style` (#310): the output style sessions start with (`crate::styles`); unset: `default`.
+    pub style: Option<String>,
+    /// `imageModel` (#175): the model, on the same provider, that describes attached images when the session's model
+    /// can't read them (or always, with `images: "describe"`).
+    pub image_model: Option<String>,
+    /// `images` (#175): `"auto"` (default: the session's model sees an image itself when it can) or `"describe"`
+    /// (always the quarantined reader).
+    pub images: Option<crate::images::ImagesSetting>,
+    /// `answerCheckpoint` (#289): tool calls with no text to the user, in a turn that changed no files, before Marv
+    /// tells the model to answer if it can (once a turn); `0`: never. Unset: the TUI's 12, `marv -p`'s off.
+    pub answer_checkpoint: Option<u32>,
+    /// `secrets` (#328): secrets `secret_request` reads without asking, by name: `command:…` (run on the host, like a
+    /// custom provider's key), `env:NAME`, or the value. Read only from this file, the user's own: no project file ever
+    /// fills it.
+    pub secrets: Option<BTreeMap<String, String>>,
+    /// `databases` (#329): the db tool's connections, by name (`marv_tools::db::config`), as written (checked on
+    /// load). Only here may one carry a `password` (`env:…`, `command:…`); a project's `.marv/db.json` can't.
+    pub databases: Option<Value>,
+}
+
+/// `"webSearch": {"provider": "brave", "searxngUrl": "http://localhost:8888"}` (#302). Both optional: without a
+/// provider, web_search uses the first backend configured (Brave, Tavily, SearXNG), else DuckDuckGo's page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WebSearchSetting {
+    pub provider: Option<marv_tools::web::search::Provider>,
+    pub searxng_url: Option<String>,
+}
+
+impl WebSearchSetting {
+    fn from_value(value: &Value) -> Result<Option<Self>, Vec<String>> {
+        use marv_tools::web::search::Provider;
+        let Value::Object(map) = value else {
+            return match value {
+                Value::Null => Ok(None),
+                _ => Err(vec!["webSearch: expected an object, like {\"provider\": \"brave\"}".into()]),
+            };
+        };
+        let mut problems = Vec::new();
+        if let Some(key) = map.keys().find(|k| !["provider", "searxngUrl"].contains(&k.as_str())) {
+            problems.push(format!("webSearch: unknown key \"{key}\" (only \"provider\" and \"searxngUrl\")"));
+        }
+        let ids = || Provider::ALL.iter().map(|p| format!("\"{}\"", p.id())).collect::<Vec<_>>().join(", ");
+        let provider = match map.get("provider") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => match Provider::parse(id) {
+                Some(p) => Some(p),
+                None => {
+                    problems.push(format!("webSearch.provider: unknown \"{id}\" (one of {})", ids()));
+                    None
+                }
+            },
+            Some(_) => {
+                problems.push(format!("webSearch.provider: expected one of {}", ids()));
+                None
+            }
+        };
+        let searxng_url = match map.get("searxngUrl") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(url)) if url.starts_with("http://") || url.starts_with("https://") => {
+                Some(url.trim_end_matches('/').to_string())
+            }
+            Some(_) => {
+                problems.push("webSearch.searxngUrl: expected an http(s) address, like \"http://localhost:8888\"".into());
+                None
+            }
+        };
+        if problems.is_empty() { Ok(Some(Self { provider, searxng_url })) } else { Err(problems) }
+    }
+
+    fn to_value(&self) -> Value {
+        let mut map = Map::new();
+        if let Some(p) = self.provider {
+            map.insert("provider".into(), Value::from(p.id()));
+        }
+        if let Some(url) = &self.searxng_url {
+            map.insert("searxngUrl".into(), Value::from(url.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+/// The web_search settings (#302) from the user's file and the environment: `BRAVE_API_KEY` and `TAVILY_API_KEY`
+/// beat the file's keys, like the provider keys. Never a project file.
+pub fn web_search_settings(file: Option<&FileConfig>, env: &Env) -> marv_tools::web::search::SearchSettings {
+    let key = |var: &str, saved: Option<&String>| {
+        env.get(var).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).or_else(|| saved.cloned())
+    };
+    let setting = file.and_then(|f| f.web_search.as_ref());
+    marv_tools::web::search::SearchSettings {
+        provider: setting.and_then(|s| s.provider),
+        brave_key: key("BRAVE_API_KEY", file.and_then(|f| f.brave_api_key.as_ref())),
+        tavily_key: key("TAVILY_API_KEY", file.and_then(|f| f.tavily_api_key.as_ref())),
+        searxng_url: setting.and_then(|s| s.searxng_url.clone()),
+        test_base: None,
+    }
 }
 
 /// A language a diagnostics checker covers (#187): the keys of `"diagnostics": {…}` and `/diagnostics <language>`.
@@ -446,6 +563,7 @@ impl FileConfig {
             ProviderKind::Kimi => self.kimi_api_key.as_deref(),
             ProviderKind::DeepSeek => self.deepseek_api_key.as_deref(),
             ProviderKind::Qwen => self.qwen_api_key.as_deref(),
+            ProviderKind::Anthropic => self.anthropic_api_key.as_deref(),
             // #275: a custom provider's key is in its own entry.
             ProviderKind::Ollama | ProviderKind::ChatGpt | ProviderKind::Custom | ProviderKind::LlamaCpp => None,
         }
@@ -459,6 +577,7 @@ impl FileConfig {
             ProviderKind::Kimi => self.kimi_api_key = Some(key),
             ProviderKind::DeepSeek => self.deepseek_api_key = Some(key),
             ProviderKind::Qwen => self.qwen_api_key = Some(key),
+            ProviderKind::Anthropic => self.anthropic_api_key = Some(key),
             ProviderKind::Ollama | ProviderKind::ChatGpt | ProviderKind::Custom | ProviderKind::LlamaCpp => {}
         }
     }
@@ -529,6 +648,9 @@ impl FileConfig {
                 custom_provider = Some(name.to_string());
                 Some(ProviderKind::Custom)
             }
+            // #276: after the user's own endpoints, so one they named "anthropic" before this provider existed keeps
+            // working.
+            Some("anthropic") => Some(ProviderKind::Anthropic),
             _ => None, // a provider Marv no longer has (or an endpoint taken out of "providers") is dropped, so setup opens
         };
         let base_url = string("baseUrl", &mut problems);
@@ -601,6 +723,50 @@ impl FileConfig {
                 Some(n) => Some(n),
                 None => {
                     problems.push("compactTailTokens: expected a whole number of tokens (0: no tail)".into());
+                    None
+                }
+            },
+        };
+        let answer_checkpoint = match map.get("answerCheckpoint") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_u64().filter(|n| *n <= u64::from(u32::MAX)) {
+                Some(n) => Some(n as u32),
+                None => {
+                    problems.push("answerCheckpoint: expected a whole number of tool calls (0: never)".into());
+                    None
+                }
+            },
+        };
+        let secrets = match map.get("secrets") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(entries)) => {
+                let mut out = BTreeMap::new();
+                for (name, value) in entries {
+                    match value.as_str().map(str::trim) {
+                        _ if !marv_tools::secrets::valid_name(name) => problems.push(format!(
+                            "secrets.{name}: a secret's name is upper-case letters, digits and _, starting with a letter (e.g. FLY_TOKEN)"
+                        )),
+                        Some(v) if !v.is_empty() && v != "command:" && v != "env:" => {
+                            out.insert(name.clone(), v.to_string());
+                        }
+                        _ => problems.push(format!(
+                            "secrets.{name}: expected \"command:<a command that prints it>\", \"env:<VARIABLE>\" or the value"
+                        )),
+                    }
+                }
+                Some(out)
+            }
+            Some(_) => {
+                problems.push("secrets: expected an object, like {\"FLY_TOKEN\": \"command:pass show fly/token\"}".into());
+                None
+            }
+        };
+        let databases = match map.get("databases") {
+            None | Some(Value::Null) => None,
+            Some(v) => match marv_tools::db::config::parse(v, false) {
+                Ok(_) => Some(v.clone()),
+                Err(found) => {
+                    problems.extend(found.into_iter().map(|p| format!("databases.{p}")));
                     None
                 }
             },
@@ -710,9 +876,31 @@ impl FileConfig {
             .map_err(|e| problems.push(e))
             .ok()
             .flatten();
+        let web_search = WebSearchSetting::from_value(map.get("webSearch").unwrap_or(&Value::Null))
+            .map_err(|e| problems.extend(e))
+            .ok()
+            .flatten();
+        let notify = crate::notify::NotifySettings::from_value(map.get("notify").unwrap_or(&Value::Null))
+            .map_err(|e| problems.extend(e))
+            .ok()
+            .flatten();
+        let images = match map.get("images") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str().and_then(crate::images::ImagesSetting::parse) {
+                Some(setting) => Some(setting),
+                None => {
+                    problems.push("images: expected \"auto\" or \"describe\"".into());
+                    None
+                }
+            },
+        };
         let hooks = match map.get("hooks") {
             None | Some(Value::Null) => None,
             Some(v) => crate::hooks::Hooks::from_value(v).map_err(|e| problems.push(e)).ok(),
+        };
+        let status_line = match map.get("statusLine") {
+            None | Some(Value::Null) => None,
+            Some(v) => crate::statusline::StatusLine::from_value(v).map_err(|e| problems.push(e)).ok(),
         };
         let config = Self {
             provider,
@@ -725,6 +913,7 @@ impl FileConfig {
             kimi_api_key: string("kimiApiKey", &mut problems),
             deepseek_api_key: string("deepseekApiKey", &mut problems),
             qwen_api_key: string("qwenApiKey", &mut problems),
+            anthropic_api_key: string("anthropicApiKey", &mut problems),
             base_url,
             thinking: boolean("thinking", &mut problems),
             reasoning_effort,
@@ -740,6 +929,7 @@ impl FileConfig {
             checks: boolean("checks", &mut problems),
             checkpoints: boolean("checkpoints", &mut problems),
             hooks,
+            status_line,
             suggestions: boolean("suggestions", &mut problems),
             small_model: string("smallModel", &mut problems),
             vision_model: string("visionModel", &mut problems),
@@ -753,6 +943,16 @@ impl FileConfig {
             mesh_radio,
             mesh_cards,
             herdr_peers,
+            brave_api_key: string("braveApiKey", &mut problems),
+            tavily_api_key: string("tavilyApiKey", &mut problems),
+            web_search,
+            notify,
+            style: string("style", &mut problems),
+            image_model: string("imageModel", &mut problems),
+            images,
+            answer_checkpoint,
+            secrets,
+            databases,
         };
         if problems.is_empty() { Ok(config) } else { Err(problems.join("\n")) }
     }
@@ -778,6 +978,7 @@ impl FileConfig {
         put("kimiApiKey", self.kimi_api_key.clone().map(Value::from));
         put("deepseekApiKey", self.deepseek_api_key.clone().map(Value::from));
         put("qwenApiKey", self.qwen_api_key.clone().map(Value::from));
+        put("anthropicApiKey", self.anthropic_api_key.clone().map(Value::from));
         put("baseUrl", self.base_url.clone().map(Value::from));
         put("thinking", self.thinking.map(Value::from));
         put("reasoningEffort", self.reasoning_effort.map(|e| Value::from(e.map_or("default", |e| e.as_str()))));
@@ -793,6 +994,7 @@ impl FileConfig {
         put("checks", self.checks.map(Value::from));
         put("checkpoints", self.checkpoints.map(Value::from));
         put("hooks", self.hooks.as_ref().map(crate::hooks::Hooks::to_value));
+        put("statusLine", self.status_line.as_ref().map(crate::statusline::StatusLine::to_value));
         put("suggestions", self.suggestions.map(Value::from));
         put("smallModel", self.small_model.clone().map(Value::from));
         put("visionModel", self.vision_model.clone().map(Value::from));
@@ -827,8 +1029,21 @@ impl FileConfig {
         }
         put("mesh", (!mesh.is_empty()).then_some(Value::Object(mesh)));
         put("herdr", self.herdr_peers.map(|n| serde_json::json!({"peers": n})));
+        put("style", self.style.clone().map(Value::from));
+        put("imageModel", self.image_model.clone().map(Value::from));
+        put("images", self.images.map(|i| Value::from(i.as_str())));
+        put("answerCheckpoint", self.answer_checkpoint.map(Value::from));
+        put(
+            "secrets",
+            self.secrets.as_ref().map(|s| Value::Object(s.iter().map(|(k, v)| (k.clone(), Value::from(v.clone()))).collect())),
+        );
+        put("databases", self.databases.clone());
         put("providers", self.providers.as_ref().map(crate::providers::to_value));
         put("llamaCpp", self.llama_cpp.as_ref().map(crate::local_model::LlamaCppSetting::to_value));
+        put("braveApiKey", self.brave_api_key.clone().map(Value::from));
+        put("tavilyApiKey", self.tavily_api_key.clone().map(Value::from));
+        put("webSearch", self.web_search.as_ref().map(WebSearchSetting::to_value));
+        put("notify", self.notify.as_ref().map(crate::notify::NotifySettings::to_value));
         Value::Object(map)
     }
 }
@@ -890,6 +1105,16 @@ pub struct Config {
     pub mesh_radio: bool,
     /// `herdr.peers` (#74): the panes the Herdr door may open per session.
     pub herdr_peers: u32,
+    /// `style` (#310): the output style sessions start with; `None`: `default`.
+    pub style: Option<String>,
+    /// `imageModel` (#175); `None`: no reader model.
+    pub image_model: Option<String>,
+    /// `images` (#175): who sees an attached image.
+    pub images: crate::images::ImagesSetting,
+    /// `answerCheckpoint` (#289) when the file sets it; 0: off. Unset, each front end picks its own: the TUI
+    /// `marv_agent::agent::DEFAULT_ANSWER_CHECKPOINT` (a person is waiting for the answer), `marv -p` off (unattended
+    /// runs such as Terminal-Bench are often all bash, where an "answer now" nudge would mislead).
+    pub answer_checkpoint: Option<u32>,
     /// #159: the ChatGPT sign-in's token file, `chatgpt.json` in the config folder (`MARV_CONFIG_DIR`, else
     /// `$HOME/.marv`); `None` when the environment names neither.
     pub auth_file: Option<PathBuf>,
@@ -899,6 +1124,10 @@ pub struct Config {
     pub mesh_cards: bool,
     /// #275: the custom provider, resolved (its key read); `None` for a built-in one.
     pub endpoint: Option<Arc<marv_provider::endpoint::Endpoint>>,
+    /// #302: where web_search sends a query ([`web_search_settings`]).
+    pub web_search: marv_tools::web::search::SearchSettings,
+    /// #324: the user's notification sinks, from their own file only; `None`: no notifications (and no `notify` tool).
+    pub notify: Option<crate::notify::NotifySettings>,
 }
 
 impl Config {
@@ -1021,7 +1250,8 @@ pub fn resolve_config(file: Option<&FileConfig>, env: &Env) -> Config {
                 | ProviderKind::ChatGpt
                 | ProviderKind::Kimi
                 | ProviderKind::DeepSeek
-                | ProviderKind::Qwen => preset.base_url.into(),
+                | ProviderKind::Qwen
+                | ProviderKind::Anthropic => preset.base_url.into(),
                 ProviderKind::Custom => custom.map(|(_, entry)| entry.base_url.clone()).unwrap_or_default(),
                 ProviderKind::LlamaCpp => endpoint.as_ref().map(|e| e.base_url.clone()).unwrap_or_default(),
             }),
@@ -1071,12 +1301,18 @@ pub fn resolve_config(file: Option<&FileConfig>, env: &Env) -> Config {
         radio_titles: file.and_then(|f| f.mesh_radio).is_none_or(|r| r.titles),
         mesh_cards: file.and_then(|f| f.mesh_cards).unwrap_or(true),
         herdr_peers: file.and_then(|f| f.herdr_peers).unwrap_or(DEFAULT_HERDR_PEERS),
+        style: file.and_then(|f| f.style.clone()).filter(|s| !s.trim().is_empty()),
+        image_model: file.and_then(|f| f.image_model.clone()).filter(|m| !m.trim().is_empty()),
+        images: file.and_then(|f| f.images).unwrap_or_default(),
+        answer_checkpoint: file.and_then(|f| f.answer_checkpoint),
         auth_file: env
             .get("MARV_CONFIG_DIR")
             .map(PathBuf::from)
             .or_else(|| marv_core::home::home_from_map(env).map(|home| home.join(".marv")))
             .map(|dir| dir.join(marv_provider::chatgpt::AUTH_FILE)),
         endpoint,
+        web_search: web_search_settings(file, env),
+        notify: file.and_then(|f| f.notify.clone()).filter(crate::notify::NotifySettings::has_sinks),
     }
 }
 
@@ -1141,11 +1377,17 @@ pub fn needs_setup(file: Option<&FileConfig>, config: &Config) -> bool {
 /// Marv's own configured secrets, for the tool-result redaction (docs/SECURITY.md, "Marv's own secrets never come back
 /// in a tool result"): every built-in provider's saved key and its environment variable, each custom provider's key
 /// (written in the entry, or the `env:` variable it names), and what `config` resolved (the current provider's key,
-/// a custom provider's key read by its `command:`, its headers' values). Values too short to be keys are dropped by
-/// [`marv_core::Secrets`].
+/// a custom provider's key read by its `command:`, its headers' values), and web_search's keys (#302). Values too
+/// short to be keys are dropped by [`marv_core::Secrets`].
 pub fn configured_secrets(file: Option<&FileConfig>, env: &Env, config: Option<&Config>) -> Vec<String> {
-    const KINDS: [ProviderKind; 5] =
-        [ProviderKind::OpenRouter, ProviderKind::Zai, ProviderKind::Kimi, ProviderKind::DeepSeek, ProviderKind::Qwen];
+    const KINDS: [ProviderKind; 6] = [
+        ProviderKind::OpenRouter,
+        ProviderKind::Zai,
+        ProviderKind::Kimi,
+        ProviderKind::DeepSeek,
+        ProviderKind::Qwen,
+        ProviderKind::Anthropic,
+    ];
     let mut out: Vec<String> = Vec::new();
     for kind in KINDS {
         out.extend(file.and_then(|f| f.key_for(kind)).map(str::to_string));
@@ -1159,6 +1401,23 @@ pub fn configured_secrets(file: Option<&FileConfig>, env: &Env, config: Option<&
         }
         out.extend(custom.headers.iter().map(|(_, value)| value.clone()));
     }
+    // The db tool's passwords (#329), written in the entry or the `env:` variable it names.
+    for entry in file
+        .and_then(|f| f.databases.as_ref())
+        .and_then(|v| marv_tools::db::config::parse(v, false).ok())
+        .into_iter()
+        .flat_map(|d| d.into_values())
+    {
+        match entry.password.as_deref() {
+            Some(p) if p.starts_with("command:") => {}
+            Some(p) => out.extend(p.strip_prefix("env:").map_or(Some(p.to_string()), |var| env.get(var.trim()).cloned())),
+            None => {}
+        }
+    }
+    // web_search's keys (#302), the file's and the environment's both.
+    out.extend(file.and_then(|f| f.brave_api_key.clone()));
+    out.extend(file.and_then(|f| f.tavily_api_key.clone()));
+    out.extend(["BRAVE_API_KEY", "TAVILY_API_KEY"].iter().filter_map(|var| env.get(*var).cloned()));
     if let Some(config) = config {
         out.extend(config.api_key.clone());
         if let Some(endpoint) = &config.endpoint {
@@ -1169,6 +1428,25 @@ pub fn configured_secrets(file: Option<&FileConfig>, env: &Env, config: Option<&
     out
 }
 
+/// The session's store of the person's secrets (#328, `marv_tools::secrets`): the `"secrets"` of `file` (the user's
+/// own config, never a project's: there's no project layer), the `MARV_SECRET_<NAME>` variables of `env` (Marv's
+/// own environment), and how a config entry or a command the person typed is read: as a custom provider's key is
+/// (`env:` from `env`; `command:` on the host with the host door's environment, uncached, 30 s at most).
+pub fn user_secrets(file: Option<&FileConfig>, env: &Env) -> Arc<marv_tools::secrets::SecretStore> {
+    let configured = file.and_then(|f| f.secrets.clone()).unwrap_or_default();
+    let lookup = env.clone();
+    let resolve: Arc<marv_tools::secrets::ResolveSecret> = Arc::new(move |spec: &str| {
+        crate::providers::resolve_key("the secret", spec, &lookup, &crate::providers::run_key_command)
+    });
+    Arc::new(marv_tools::secrets::SecretStore::new(configured, env, Some(resolve)))
+}
+
+/// The db tool's connections from the user's own file (#329): none without one.
+pub fn databases(file: Option<&FileConfig>) -> Arc<marv_tools::db::config::Databases> {
+    let entries = file.and_then(|f| f.databases.as_ref()).and_then(|v| marv_tools::db::config::parse(v, false).ok());
+    Arc::new(marv_tools::db::config::Databases(entries.unwrap_or_default()))
+}
+
 /// The key a provider option carries (an SDK caller's, or `marv -p`'s resolved one), for the same redaction.
 pub fn provider_option_secrets(option: &ProviderOption) -> Vec<String> {
     match option {
@@ -1176,7 +1454,8 @@ pub fn provider_option_secrets(option: &ProviderOption) -> Vec<String> {
         | ProviderOption::Zai { api_key, .. }
         | ProviderOption::Kimi { api_key, .. }
         | ProviderOption::DeepSeek { api_key, .. }
-        | ProviderOption::Qwen { api_key, .. } => vec![api_key.clone()],
+        | ProviderOption::Qwen { api_key, .. }
+        | ProviderOption::Anthropic { api_key, .. } => vec![api_key.clone()],
         ProviderOption::Endpoint { endpoint, .. } => {
             endpoint.api_key.iter().cloned().chain(endpoint.headers.iter().map(|(_, v)| v.clone())).collect()
         }
@@ -1365,7 +1644,9 @@ pub fn core_config(file: Option<&FileConfig>, env: &Env, kind: ProviderKind, mod
     other.provider = Some(kind);
     let config = Config { model: model.to_string(), ..resolve_config(Some(&other), env) };
     let ready = match kind {
-        ProviderKind::OpenRouter | ProviderKind::Zai | ProviderKind::Kimi | ProviderKind::DeepSeek => config.api_key.is_some(),
+        ProviderKind::OpenRouter | ProviderKind::Zai | ProviderKind::Kimi | ProviderKind::DeepSeek | ProviderKind::Anthropic => {
+            config.api_key.is_some()
+        }
         ProviderKind::ChatGpt => config.auth_file.as_ref().is_some_and(|f| f.is_file()),
         ProviderKind::Ollama => true,
         // Alibaba Cloud's terms allow the Coding Plan's key only in interactive use (as `marv -p` refuses it); another
@@ -1484,6 +1765,15 @@ pub fn provider_factory(
             },
             Env::new(),
         ),
+        ProviderOption::Anthropic { api_key, model } => (
+            FileConfig {
+                provider: Some(ProviderKind::Anthropic),
+                anthropic_api_key: Some(api_key),
+                model,
+                ..FileConfig::default()
+            },
+            Env::new(),
+        ),
     };
     config_factory(Config { thinking, reasoning_effort, ..resolve_config(Some(&file), &env) })
 }
@@ -1530,14 +1820,52 @@ mod tests {
             }
         }))
         .unwrap();
-        let env = env(&[("KIMI_API_KEY", "kimi-fake-env-key"), ("ACME_FAKE_KEY", "acme-fake-env-key"), ("PATH", "/usr/bin")]);
+        let env = env(&[
+            ("KIMI_API_KEY", "kimi-fake-env-key"),
+            ("ANTHROPIC_API_KEY", "sk-ant-fake-env-key"),
+            ("ACME_FAKE_KEY", "acme-fake-env-key"),
+            ("PATH", "/usr/bin"),
+        ]);
         let config = resolve_config(Some(&file), &env);
         let got = configured_secrets(Some(&file), &env, Some(&config));
-        for key in ["sk-or-v1-fake-file-key", "zai-fake-file-key", "lit-fake-key-123", "acme-fake-env-key", "kimi-fake-env-key"] {
+        for key in [
+            "sk-or-v1-fake-file-key",
+            "zai-fake-file-key",
+            "lit-fake-key-123",
+            "acme-fake-env-key",
+            "kimi-fake-env-key",
+            "sk-ant-fake-env-key",
+        ] {
             assert!(got.iter().any(|g| g == key), "{key} missing");
         }
         assert!(!got.iter().any(|g| g == "/usr/bin" || g.starts_with("command:")));
         assert!(configured_secrets(None, &Env::new(), None).is_empty());
+    }
+
+    /// #302: web_search's keys are secrets too, the file's and the environment's.
+    #[test]
+    fn web_search_keys_are_redacted_and_the_environment_beats_the_file() {
+        let file = FileConfig::from_value(&json!({
+            "braveApiKey": "brave-fake-file-key",
+            "tavilyApiKey": "tvly-fake-file-key",
+            "webSearch": {"provider": "searxng", "searxngUrl": "http://localhost:8888/"}
+        }))
+        .unwrap();
+        assert_eq!(file.to_value()["webSearch"], json!({"provider": "searxng", "searxngUrl": "http://localhost:8888"}));
+        assert_eq!(FileConfig::from_value(&file.to_value()).unwrap(), file, "saved as read");
+        let env = env(&[("BRAVE_API_KEY", "brave-fake-env-key")]);
+        let got = configured_secrets(Some(&file), &env, None);
+        for key in ["brave-fake-file-key", "tvly-fake-file-key", "brave-fake-env-key"] {
+            assert!(got.iter().any(|g| g == key), "{key} missing");
+        }
+        let settings = resolve_config(Some(&file), &env).web_search;
+        assert_eq!(settings.brave_key.as_deref(), Some("brave-fake-env-key"));
+        assert_eq!(settings.tavily_key.as_deref(), Some("tvly-fake-file-key"));
+        assert_eq!(settings.provider, Some(marv_tools::web::search::Provider::Searxng));
+        assert_eq!(settings.searxng_url.as_deref(), Some("http://localhost:8888"));
+        let bad = FileConfig::from_value(&json!({"webSearch": {"provider": "google", "url": "x"}})).unwrap_err();
+        assert!(bad.contains("webSearch.provider: unknown \"google\"") && bad.contains("unknown key \"url\""), "{bad}");
+        assert!(FileConfig::from_value(&json!({"webSearch": {"searxngUrl": "localhost"}})).is_err());
     }
 
     /// MCP servers' tokens: secret-looking environment values and auth headers (with and without the scheme).
@@ -1870,6 +2198,19 @@ mod tests {
         assert!(FileConfig::from_value(&json!({ "compactTailTokens": -1 })).unwrap_err().contains("compactTailTokens"));
     }
 
+    /// #289: `answerCheckpoint` is unset unless the file sets it (the front ends pick the default), 0 turns it off,
+    /// anything but a whole number is a problem.
+    #[test]
+    fn answer_checkpoint_is_read_and_written() {
+        assert_eq!(resolve_config(None, &Env::new()).answer_checkpoint, None);
+        let file = FileConfig::from_value(&json!({ "answerCheckpoint": 0 })).unwrap();
+        assert_eq!(file.to_value()["answerCheckpoint"], json!(0));
+        assert_eq!(resolve_config(Some(&file), &Env::new()).answer_checkpoint, Some(0));
+        for bad in [json!(-1), json!("lots"), json!(2.5)] {
+            assert!(FileConfig::from_value(&json!({ "answerCheckpoint": bad })).unwrap_err().contains("answerCheckpoint"));
+        }
+    }
+
     #[test]
     fn compact_tokens_defaults_to_100k_and_0_or_false_turns_it_off() {
         assert_eq!(resolve_config(None, &Env::new()).compact_tokens, Some(DEFAULT_COMPACT_TOKENS));
@@ -2031,6 +2372,14 @@ mod tests {
                 "https://coding-intl.dashscope.aliyuncs.com/v1",
                 "qwen3.7-plus",
             ),
+            (
+                ProviderKind::Anthropic,
+                "anthropic",
+                "anthropicApiKey",
+                "ANTHROPIC_API_KEY",
+                "https://api.anthropic.com/v1",
+                "claude-opus-5-5",
+            ),
         ] {
             let f = FileConfig::from_value(&json!({"provider": id, field: "file-key", "apiKey": "sk-or"})).unwrap();
             assert_eq!((f.provider, f.key_for(kind)), (Some(kind), Some("file-key")));
@@ -2188,5 +2537,39 @@ mod tests {
         assert_eq!(f.to_value()["hooks"], raw["hooks"]);
         let bad = FileConfig::from_value(&json!({"hooks": {"sessionStart": [""]}})).unwrap_err();
         assert!(bad.contains("hooks.sessionStart[0]"), "{bad}");
+    }
+
+    // #328: the user's secrets survive a save; a bad name or an empty helper names itself; the store reads `env:` from
+    // Marv's environment and keeps only its `MARV_SECRET_*` variables.
+    #[tokio::test]
+    async fn secrets_survive_a_save_and_resolve_from_the_users_file_and_environment() {
+        let raw = json!({"secrets": {"FLY_TOKEN": "command:pass show fly/token", "NPM": "env:NPM_TOKEN"}});
+        let f = FileConfig::from_value(&raw).unwrap();
+        assert_eq!(f.to_value()["secrets"], raw["secrets"]);
+        let bad = FileConfig::from_value(&json!({"secrets": {"fly": "x-0123456789", "OK": "command:"}})).unwrap_err();
+        assert!(bad.contains("secrets.fly") && bad.contains("secrets.OK"), "{bad}");
+        assert!(FileConfig::from_value(&json!({"secrets": ["FLY"]})).unwrap_err().contains("secrets: expected an object"));
+        let env = Env::from([
+            ("NPM_TOKEN".to_string(), "npm-guard-0123456789".to_string()),
+            ("MARV_SECRET_GH".to_string(), "gh-guard-0123456789".to_string()),
+        ]);
+        let store = user_secrets(Some(&f), &env);
+        assert_eq!(store.configured("NPM"), Some("env:NPM_TOKEN"));
+        assert_eq!(store.resolve("env:NPM_TOKEN").await.as_deref(), Ok("npm-guard-0123456789"));
+        assert_eq!(store.resolve("command:printf 'abc-0123456789\\nmore'").await.as_deref(), Ok("abc-0123456789"));
+        assert!(store.resolve("command:exit 3").await.is_err());
+        assert_eq!(store.from_env("GH"), Some("gh-guard-0123456789"));
+        assert_eq!(store.from_env("NPM_TOKEN"), None);
+    }
+
+    // #312: the status line survives a save the same way; a bad one names itself.
+    #[test]
+    fn the_status_line_survives_a_save_and_a_bad_one_is_rejected() {
+        let raw = json!({"provider": "ollama", "statusLine": {"command": "~/.marv/statusline.sh", "refreshMs": 1000}});
+        let f = FileConfig::from_value(&raw).unwrap();
+        assert_eq!(f.status_line.as_ref().unwrap().command, "~/.marv/statusline.sh");
+        assert_eq!(f.to_value()["statusLine"], raw["statusLine"]);
+        let bad = FileConfig::from_value(&json!({"statusLine": {"command": "x", "refreshMs": 1}})).unwrap_err();
+        assert!(bad.contains("statusLine.refreshMs"), "{bad}");
     }
 }

@@ -26,6 +26,13 @@
 //! tainted egress also needs `--approve-tainted`, a protected-path write `--approve-protected`. Without them the call
 //! is refused like any other (listed in `refused`, exit 3) with a stderr line naming the flag. Subagents reach the
 //! same [`ScopeApprover`], so the same rule holds for them.
+//! marv-rs (#305): the model's questions (`ask_user`) have nobody to answer them here. Without `--answers` they're
+//! refused with a readable error (the model decides itself and says what it assumed); `--answers <file.json>` answers
+//! them from a JSON object keyed by each question's text ([`HeadlessAsker`]), and a question the file doesn't cover is
+//! refused the same way. Nothing ever waits for a person.
+//! marv-rs (#303): `--mode plan` starts the session in plan mode (only reading tools, and `exit_plan`); the plan the
+//! model hands in is the result's `plan` (JSON and stream-json), the model is told nothing will run, and the exit code
+//! is the turn's as usual (0 when it ends normally).
 //! A mesh message never starts a turn here (`mesh.wake`, #78, is the TUI's): the one turn reads what's in the inbox
 //! when it starts and between steps, and anything later waits for whoever runs the next one.
 //!
@@ -126,6 +133,67 @@ impl Approver for ScopeApprover {
     }
 }
 
+/// `marv -p`'s answers to the model's questions (#305): `--answers <file.json>`, `{"<question>": "<answer>" | [..]}`,
+/// or none. It never waits: a question it has no answer for is refused at once.
+#[derive(Debug, Clone, Default)]
+pub struct HeadlessAsker {
+    /// By question text (trimmed); each a list (one answer, or several picks).
+    pub answers: Option<std::collections::HashMap<String, Vec<String>>>,
+}
+
+impl HeadlessAsker {
+    /// Reads `--answers`' file. A string value is one answer; a list, several (a multi-select); anything else, or a
+    /// file that isn't a JSON object, is an error before anything runs (exit 1).
+    pub fn from_file(path: &std::path::Path) -> Result<Self, String> {
+        let shown = path.display();
+        let text = std::fs::read_to_string(path).map_err(|e| format!("--answers {shown}: {e}"))?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("--answers {shown}: not JSON ({e})"))?;
+        let serde_json::Value::Object(map) = value else {
+            return Err(format!("--answers {shown}: expected a JSON object keyed by question text"));
+        };
+        let mut answers = std::collections::HashMap::new();
+        for (question, answer) in map {
+            let list = match answer {
+                serde_json::Value::String(one) => vec![one],
+                serde_json::Value::Array(items) => items
+                    .into_iter()
+                    .map(|item| item.as_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("--answers {shown}: \"{question}\": a list of strings expected"))?,
+                _ => return Err(format!("--answers {shown}: \"{question}\": a string or a list of strings expected")),
+            };
+            answers.insert(question.trim().to_string(), list);
+        }
+        Ok(Self { answers: Some(answers) })
+    }
+}
+
+#[async_trait]
+impl marv_tools::Asker for HeadlessAsker {
+    async fn ask(&self, request: marv_tools::AskRequest) -> marv_tools::AskAnswer {
+        use marv_tools::AskAnswer;
+        let no_one = marv_tools::ask_user::NO_ONE_TO_ASK;
+        let Some(answers) = &self.answers else {
+            return AskAnswer::Unavailable(format!(
+                "{no_one}: this is an unattended run (marv -p, without --answers). Decide yourself and say what you assumed."
+            ));
+        };
+        let mut out = Vec::new();
+        for q in &request.questions {
+            match answers.get(q.question.trim()) {
+                Some(answer) => out.push(answer.clone()),
+                None => {
+                    return AskAnswer::Unavailable(format!(
+                        "{no_one}: marv -p's --answers file has no answer for \"{}\". Decide yourself and say what you assumed.",
+                        q.question.trim()
+                    ));
+                }
+            }
+        }
+        AskAnswer::Answered(out)
+    }
+}
+
 /// The approver (`None`: nobody approves) and the receptacles `--approve mesh:<r>` pre-approves.
 pub type HeadlessApprovals = (Option<Arc<dyn Approver>>, Vec<marv_mesh::ReceptacleName>);
 
@@ -194,7 +262,8 @@ pub fn build_approver(names: &[String], must_ask: MustAsk) -> Result<HeadlessApp
 
 /// Whether `marv -p` offers web_fetch: when `--approve` or the config's `"approve"` names the `web` scope. A fetch is
 /// always asked (yolo doesn't run it), and nothing else in `marv -p` could say yes, so without it every call would be
-/// refused.
+/// refused. web_search (#302) comes and goes with it: a search's results lead to fetches, and a run without the web
+/// scope (a benchmark) shouldn't go looking online at all.
 pub fn offers_web(approve: &[String], config_approve: &[String]) -> bool {
     approve.iter().chain(config_approve).any(|name| name == "web")
 }
@@ -219,6 +288,9 @@ pub struct TurnUsage {
     pub cached_tokens: u64,
     pub completion_tokens: u64,
     pub cost: f64,
+    /// #311: what fills the context window once the turn has ended (`/context`'s numbers), for Marv OS per chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<marv_session::context::ContextBreakdown>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -242,6 +314,9 @@ pub struct HeadlessResult {
     /// Calls refused because no one could approve them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<Vec<Refused>>,
+    /// `--mode plan` (#303): the plan the model handed in with `exit_plan` (Markdown), the last one if several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 /// The output a refused call's result contains (marv-tools' `run_tool`).
@@ -254,6 +329,8 @@ pub struct Collector {
     pub reason: String,
     pub errors: Vec<String>,
     pub refused: Vec<Refused>,
+    /// The last plan `exit_plan` handed in (#303).
+    pub plan: Option<String>,
     steps: u32,
     counted: bool,
 }
@@ -306,6 +383,13 @@ impl Collector {
                     }
                     L::ToolStart { call, label } => Some(json!({"type": "tool_start", "tool": call.name, "label": label})),
                     L::ToolEnd { call, run } => {
+                        // The main agent's own exit_plan (subagents have none): its plan, as the model wrote it.
+                        if call.name == marv_tools::exit_plan::EXIT_PLAN && !run.result.is_error {
+                            let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
+                            if let Some(plan) = args.get("plan").and_then(|p| p.as_str()) {
+                                self.plan = Some(plan.to_string());
+                            }
+                        }
                         let mut line =
                             json!({"type": "tool_end", "tool": call.name, "label": run.label, "result": run.result.output});
                         // Marv's result has no isError when it isn't one and no approval when none was needed, and
@@ -352,6 +436,11 @@ impl Collector {
             }
             E::Compaction(result) => Some(marv_session::compaction_json(result)),
             E::Notice { text } => Some(json!({"type": "notice", "text": text})),
+            // #306: what the prompt's @-mentions attached.
+            E::Attached { items } => Some(json!({
+                "type": "attached",
+                "items": items.iter().map(|a| json!({"path": a.path, "summary": a.summary})).collect::<Vec<_>>(),
+            })),
             E::TurnEnd { reason, .. } => {
                 self.reason = reason.as_str().into();
                 None
@@ -367,6 +456,7 @@ impl Collector {
             cached_tokens: after.cached_tokens - before.cached_tokens,
             completion_tokens: after.completion_tokens - before.completion_tokens,
             cost: after.cost.unwrap_or(0.0) - before.cost.unwrap_or(0.0),
+            context: None,
         });
         HeadlessResult {
             reply: self.reply.clone().unwrap_or_default(),
@@ -374,6 +464,7 @@ impl Collector {
             steps: self.steps,
             usage,
             refused: (!self.refused.is_empty()).then(|| self.refused.clone()),
+            plan: self.plan.clone(),
         }
     }
 }
@@ -390,6 +481,7 @@ pub async fn collect_and_output(
     format: OutputFormat,
     before: Totals,
     after: impl FnOnce() -> Totals,
+    context: impl FnOnce() -> marv_session::context::ContextBreakdown,
 ) -> ExitCode {
     use std::io::Write;
     let mut collector = Collector::default();
@@ -401,13 +493,23 @@ pub async fn collect_and_output(
         {
             eprintln!("{}", printable(message));
         }
+        // Marv's own lines for the transcript (a hook's note, #304; a refused message): stderr, so stdout stays the reply.
+        if let SessionEvent::Notice { text } = &event {
+            eprintln!("marv: {}", printable(text));
+        }
         if format == OutputFormat::StreamJson
             && let Some(line) = line
         {
             let _ = writeln!(out, "{line}");
         }
     }
-    let result = collector.result(&before, &after());
+    let mut result = collector.result(&before, &after());
+    // Only where it's printed: text output has no usage block.
+    if format != OutputFormat::Text
+        && let Some(usage) = &mut result.usage
+    {
+        usage.context = Some(context());
+    }
     match format {
         OutputFormat::Json => {
             let _ = writeln!(out, "{}", serde_json::to_string_pretty(&result).unwrap_or_default());
@@ -443,6 +545,113 @@ pub struct HeadlessOptions {
     pub trust_project: bool,
     /// `--time-limit`: seconds for the whole run.
     pub time_limit: Option<u64>,
+    /// `--add-dir` (#307): folders this run works in besides the project, as typed. Not saved, none restored.
+    pub add_dir: Vec<String>,
+    /// `--answers`: a JSON file of answers to the model's questions (#305).
+    pub answers: Option<std::path::PathBuf>,
+    /// `--mode plan` (#303): the run explores read-only and its result carries the plan; nothing is carried out.
+    pub plan: bool,
+    /// `--style` (#310): the output style for this run, over the config's `style`.
+    pub style: Option<String>,
+    /// `--image` (#175): image files sent with the prompt.
+    pub images: Vec<std::path::PathBuf>,
+    /// `--answer-checkpoint` (#289), over the config's `answerCheckpoint`.
+    pub answer_checkpoint: Option<u32>,
+    /// `--session <id>`: continue that saved session (over `resume_latest`).
+    pub session: Option<String>,
+    /// #327: this run is a wake-up's (`marv __wake`): the turn is `MarvSession::wake_up`'s (saved grants only), not
+    /// the prompt's. Its session is `session`.
+    pub wakeup: Option<marv_session::schedule::Wakeup>,
+    /// #317: this run is a scheduled task's (`marv __run-schedule <id>`): its notifications say so, and how it ended
+    /// is recorded with the schedule.
+    pub schedule: Option<String>,
+}
+
+impl HeadlessOptions {
+    /// `prompt` with every flag at its default (text output, the config's settings).
+    pub fn new(prompt: String) -> Self {
+        Self {
+            prompt,
+            output: OutputFormat::Text,
+            resume_latest: false,
+            model: None,
+            local_model: None,
+            max_steps: None,
+            approve: Vec::new(),
+            must_ask: MustAsk::default(),
+            trust_project: false,
+            time_limit: None,
+            add_dir: Vec::new(),
+            answers: None,
+            plan: false,
+            style: None,
+            images: Vec::new(),
+            answer_checkpoint: None,
+            session: None,
+            wakeup: None,
+            schedule: None,
+        }
+    }
+}
+
+/// #289: the answer checkpoint for `marv -p`: the flag, else the config's `answerCheckpoint`, else off. Unattended runs
+/// (Terminal-Bench tasks are often all bash) would get a misleading "answer the user now" nudge; only an explicit
+/// setting turns it on here.
+pub fn headless_answer_checkpoint(flag: Option<u32>, config: Option<u32>) -> u32 {
+    flag.or(config).unwrap_or(0)
+}
+
+/// The SDK's provider option for the resolved config (shared with `marv acp`), or why there's none.
+/// The SDK takes each provider's own options: Ollama's endpoint is `host` and it has a context length.
+pub fn provider_option(config: &marv_session::config::Config) -> Result<marv_provider::ProviderOption, String> {
+    Ok(match config.provider {
+        marv_provider::ProviderKind::Ollama => marv_provider::ProviderOption::Ollama {
+            model: config.model.clone(),
+            host: Some(config.base_url.clone()),
+            context_length: Some(config.context_length),
+        },
+        marv_provider::ProviderKind::OpenRouter => marv_provider::ProviderOption::OpenRouter {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+            base_url: Some(config.base_url.clone()),
+        },
+        // #159: the saved sign-in; without one, the first request says to sign in with /setup.
+        marv_provider::ProviderKind::ChatGpt => match config.auth_file.clone() {
+            Some(auth_file) => marv_provider::ProviderOption::ChatGpt { model: config.model.clone(), auth_file },
+            None => return Err("ChatGPT: Marv doesn't know where the sign-in is kept: set HOME or MARV_CONFIG_DIR.".into()),
+        },
+        marv_provider::ProviderKind::Zai => marv_provider::ProviderOption::Zai {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+            base_url: Some(config.base_url.clone()),
+        },
+        marv_provider::ProviderKind::Kimi => marv_provider::ProviderOption::Kimi {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+            base_url: Some(config.base_url.clone()),
+        },
+        marv_provider::ProviderKind::DeepSeek => marv_provider::ProviderOption::DeepSeek {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+            base_url: Some(config.base_url.clone()),
+        },
+        // #275: the endpoint from the user's config, its key read; #278: the llama-server Marv started.
+        kind @ (marv_provider::ProviderKind::Custom | marv_provider::ProviderKind::LlamaCpp) => match config.endpoint.clone() {
+            Some(endpoint) => marv_provider::ProviderOption::Endpoint { kind, endpoint, model: config.model.clone() },
+            None => {
+                return Err("The custom provider isn't in ~/.marv/config.json's \"providers\": pick another with /setup.".into());
+            }
+        },
+        marv_provider::ProviderKind::Qwen => marv_provider::ProviderOption::Qwen {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+            base_url: Some(config.base_url.clone()),
+        },
+        marv_provider::ProviderKind::Anthropic => marv_provider::ProviderOption::Anthropic {
+            api_key: config.api_key.clone().unwrap_or_default(),
+            model: Some(config.model.clone()),
+        },
+    })
 }
 
 /// Runs one headless turn and writes the result to stdout. Returns the exit code.
@@ -465,6 +674,27 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
             eprintln!("{e}");
             return ExitCode::Error;
         }
+    };
+    // #175: read (checked and re-encoded) before anything starts: a bad file is an error, never a run without it.
+    let mut images = Vec::with_capacity(options.images.len());
+    for path in &options.images {
+        match marv_session::images::read_file(path) {
+            Ok(image) => images.push(image),
+            Err(e) => {
+                eprintln!("marv: {}", printable(&e));
+                return ExitCode::Error;
+            }
+        }
+    }
+    let asker = match &options.answers {
+        Some(path) => match HeadlessAsker::from_file(path) {
+            Ok(asker) => asker,
+            Err(e) => {
+                eprintln!("marv: {}", printable(&e));
+                return ExitCode::Error;
+            }
+        },
+        None => HeadlessAsker::default(),
     };
     // The real environment only (docs/SECURITY.md): never a project's .env.
     let mut env: Env = std::env::vars().collect();
@@ -513,54 +743,12 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
     if !seeds.is_empty() {
         eprintln!("Pre-approved for this session (config): {}", seeds.join(", "));
     }
-    // The SDK takes each provider's own options: Ollama's endpoint is `host` and it has a context length.
-    let provider = match config.provider {
-        marv_provider::ProviderKind::Ollama => marv_provider::ProviderOption::Ollama {
-            model: config.model.clone(),
-            host: Some(config.base_url.clone()),
-            context_length: Some(config.context_length),
-        },
-        marv_provider::ProviderKind::OpenRouter => marv_provider::ProviderOption::OpenRouter {
-            api_key: config.api_key.clone().unwrap_or_default(),
-            model: Some(config.model.clone()),
-            base_url: Some(config.base_url.clone()),
-        },
-        // #159: the saved sign-in; without one, the first request says to sign in with /setup.
-        marv_provider::ProviderKind::ChatGpt => match config.auth_file.clone() {
-            Some(auth_file) => marv_provider::ProviderOption::ChatGpt { model: config.model.clone(), auth_file },
-            None => {
-                eprintln!("ChatGPT: Marv doesn't know where the sign-in is kept: set HOME or MARV_CONFIG_DIR.");
-                return ExitCode::Error;
-            }
-        },
-        marv_provider::ProviderKind::Zai => marv_provider::ProviderOption::Zai {
-            api_key: config.api_key.clone().unwrap_or_default(),
-            model: Some(config.model.clone()),
-            base_url: Some(config.base_url.clone()),
-        },
-        marv_provider::ProviderKind::Kimi => marv_provider::ProviderOption::Kimi {
-            api_key: config.api_key.clone().unwrap_or_default(),
-            model: Some(config.model.clone()),
-            base_url: Some(config.base_url.clone()),
-        },
-        marv_provider::ProviderKind::DeepSeek => marv_provider::ProviderOption::DeepSeek {
-            api_key: config.api_key.clone().unwrap_or_default(),
-            model: Some(config.model.clone()),
-            base_url: Some(config.base_url.clone()),
-        },
-        // #275: the endpoint from the user's config, its key read; #278: the llama-server Marv started.
-        kind @ (marv_provider::ProviderKind::Custom | marv_provider::ProviderKind::LlamaCpp) => match config.endpoint.clone() {
-            Some(endpoint) => marv_provider::ProviderOption::Endpoint { kind, endpoint, model: config.model.clone() },
-            None => {
-                eprintln!("The custom provider isn't in ~/.marv/config.json's \"providers\": pick another with /setup.");
-                return ExitCode::Error;
-            }
-        },
-        marv_provider::ProviderKind::Qwen => marv_provider::ProviderOption::Qwen {
-            api_key: config.api_key.clone().unwrap_or_default(),
-            model: Some(config.model.clone()),
-            base_url: Some(config.base_url.clone()),
-        },
+    let provider = match provider_option(&config) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::Error;
+        }
     };
     let root = match std::env::current_dir() {
         Ok(r) => r,
@@ -601,8 +789,21 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
     if let Some(note) = &project.note {
         eprintln!("marv: {}", printable(note));
     }
+    // `--add-dir` (#307): checked like /add-dir; a refused one stops the run (it was asked for by name).
+    let here = marv_sandbox::roots::HereRules::new(&root);
+    let (added, added_problems) = marv_session::added_dirs::restore(&[], &options.add_dir, &root, &here.rules());
+    if !added_problems.is_empty() {
+        for problem in &added_problems {
+            eprintln!("marv: {problem}");
+        }
+        return ExitCode::Error;
+    }
+    if let Some(line) = marv_session::added_dirs::startup_line(&added, &home) {
+        eprintln!("{line}");
+    }
     // Where a door's program (gh, herdr) is never taken from: the project and the sandbox's writable folders.
-    let door_outside: Vec<std::path::PathBuf> = std::iter::once(root.clone()).chain(writable.iter().cloned()).collect();
+    let door_outside: Vec<std::path::PathBuf> =
+        std::iter::once(root.clone()).chain(writable.iter().cloned()).chain(added.iter().cloned()).collect();
     let mut builder = marv_session::SessionBuilder::new(root.clone(), provider)
         .sources(&[marv_session::sources::Source::User, marv_session::sources::Source::Project])
         .max_steps(options.max_steps.unwrap_or(config.max_steps))
@@ -612,9 +813,15 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
         .persist(marv_session::sdk::Store::Default)
         .trajectories(if config.trajectories { marv_session::sdk::Store::Default } else { marv_session::sdk::Store::Off })
         .pre_approve(&seeds)
-        .writable(writable);
+        .writable(writable)
+        .added(added);
     if let Some(approve) = approve {
         builder = builder.approve(approve);
+    }
+    // Always one: without --answers it refuses each question with why, so the model doesn't stop to wait.
+    builder.options.ask = Some(Arc::new(asker));
+    if options.plan {
+        builder.options.mode = marv_session::session::SessionMode::Plan;
     }
     // gh with the user's login, when it's there (MARV_GITHUB=off hides it): reads run, writes need --approve github.
     // Asked here, before the mesh starts: another Marv lists this one once its main agent's plug is bound, and gh
@@ -657,6 +864,17 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
     builder.options.small_model = config.small_model.clone();
     builder.options.vision_model = config.vision_model.clone();
     builder.options.cores = Some(marv_session::config::sdk_core_maker(file.clone(), env.clone()));
+    // #324: the user's own notification sinks. Nobody is at a terminal: every event goes out (no bell), and the
+    // model is offered notify (rate-limited; harmless) for a long run's milestones.
+    builder.options.notify = config.notify.clone().map(|settings| marv_session::notify::Notifier::new(settings, false));
+    // #317, #327: a scheduled task's or a wake-up's run says which in its notifications (Marv's words and the id).
+    if let Some(notifier) = &builder.options.notify {
+        match (&options.schedule, &options.wakeup) {
+            (Some(id), _) => notifier.set_run(format!("scheduled task {id}")),
+            (_, Some(w)) => notifier.set_run(format!("wake-up {}", w.id)),
+            _ => {}
+        }
+    }
     (builder.options.compaction, builder.options.compact_tail_tokens) = (config.compaction, config.compact_tail_tokens);
     // The mesh, when asked for (`--approve mesh:<r>` or `MARV_MESH_NAME`): otherwise a one-off `marv -p` isn't on it
     // and its model isn't offered the mesh tools. Wires are granted only for the listed receptacles, from this run's
@@ -683,12 +901,17 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
             Err(e) => eprintln!("marv: the mesh: {}", printable(&e)),
         }
     }
-    if options.resume_latest {
+    if let Some(id) = &options.session {
+        builder = builder.resume(marv_session::ResumeTarget::Id(id.clone()));
+    } else if options.resume_latest {
         builder = builder.resume(marv_session::ResumeTarget::Latest);
     }
+    // #327: wake_me only where something will carry the wake-up out: Marv's OS timer (`marv schedule install`).
+    // Without it a wake-up set here would never fire, so the model isn't offered one.
+    builder.options.wakeups = crate::schedule_cmd::timer_installed(&home, &env);
     let o = &mut builder.options;
     (o.sandbox, o.thinking, o.diagnostics, o.checks, o.mcp_tools, o.config_dir) =
-        (config.sandbox, config.thinking, config.diagnostics, config.checks, config.mcp_tools, Some(config_dir));
+        (config.sandbox, config.thinking, config.diagnostics, config.checks, config.mcp_tools, Some(config_dir.clone()));
     if options.must_ask.unsandboxed {
         eprintln!("{UNSANDBOXED_NOTICE}");
         o.sandbox = false;
@@ -697,6 +920,12 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
         o.files_anywhere = true;
     }
     o.reasoning_effort = config.reasoning_effort;
+    o.answer_checkpoint = headless_answer_checkpoint(options.answer_checkpoint, config.answer_checkpoint);
+    // #310: `--style` over the config's; fixed for the run (one turn), so the prompt cache holds.
+    let style = options.style.clone().or(config.style.clone());
+    o.style = style.clone();
+    o.image_model = config.image_model.clone();
+    o.images = config.images;
     // Fixed for the run, so the prompt cache holds; after Marv's own prompt (the cached prefix stays the TUI's).
     o.system_prompt = Some(marv_session::SystemPrompt::Append(match options.time_limit {
         Some(seconds) => format!("{HEADLESS_NOTE}\n\n{}", time_limit_note(seconds)),
@@ -705,8 +934,15 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
     o.deadline = options.time_limit.map(|seconds| std::time::Instant::now() + std::time::Duration::from_secs(seconds));
     o.formatter = config.formatter;
     o.checkpoints = config.checkpoints;
-    // Session-start hooks (#108): from the user's own config file only; a project's naming some was told, never run.
-    o.hooks = marv_session::hooks::session_start_hooks(file.as_ref());
+    // Session-start hooks (#108): from the user's own config file only; a project's naming some is told, never run.
+    let refused;
+    (o.hooks, refused) = marv_session::hooks::session_start_hooks(&root, &user_config, file.as_ref());
+    // Lifecycle hooks (#304): the same file, the same rule. They run in `-p` too (stop, preToolUse, …).
+    o.event_hooks = marv_session::hooks::event_hooks(&user_config, file.as_ref());
+    // The project's own lines are in its config's note, said above (`ProjectConfig`): the plugins' problems are left.
+    if let Some(refused) = crate::tui::beyond_project_note(refused) {
+        eprintln!("marv: {}", printable(&refused));
+    }
     // To stderr, so stdout stays the reply: an MCP server that needs a login, a trajectory that can't be written.
     o.on_warning = Some(Arc::new(|text: String| eprintln!("marv: {}", printable(&text))));
     let session = match builder.build().await {
@@ -716,6 +952,19 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
             return ExitCode::Error;
         }
     };
+    // #310: a style that isn't there is an error, not a silent run in another style.
+    if let Some(name) = &style
+        && session.style() != marv_session::styles::style_key(name)
+    {
+        eprintln!(
+            "There's no output style named \"{}\". There are: {}.",
+            printable(name),
+            session.styles().iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+        );
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
+        drop(mesh);
+        return ExitCode::Error;
+    }
     // The hooks (started by a resume already, else now) go with this prompt; one that failed is a line on stderr.
     session.run_start_hooks();
     // A quit signal (#196) doesn't wait for a slow hook: close() below kills it.
@@ -734,10 +983,20 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
     }
     // With -c the totals include the resumed conversation's: the turn's usage is what this turn added.
     let before = session.usage().totals;
-    let code = match session.send(&options.prompt, marv_session::SendOptions::default()) {
+    let started = match &options.wakeup {
+        Some(wakeup) => session.wake_up(wakeup),
+        None => session.send(&options.prompt, marv_session::SendOptions { images, ..Default::default() }),
+    };
+    let code = match started {
         Ok(turn) => {
-            let after_session = session.clone();
-            let collected = collect_and_output(turn, options.output, before, move || after_session.usage().totals);
+            let (after_session, context_session) = (session.clone(), session.clone());
+            let collected = collect_and_output(
+                turn,
+                options.output,
+                before,
+                move || after_session.usage().totals,
+                move || context_session.context_breakdown(),
+            );
             tokio::select! {
                 code = collected => code,
                 // SIGHUP or SIGTERM (#196): the turn stops, and the session closes below (main sets the exit code).
@@ -749,6 +1008,12 @@ pub async fn run_headless(options: HeadlessOptions, quit: crate::signals::Quit) 
             ExitCode::Error
         }
     };
+    // #317: how the scheduled run ended, and the session it saved, for `marv schedule list`.
+    if let Some(id) = &options.schedule
+        && let Err(e) = marv_session::schedule::ScheduleStore::new(&config_dir).record_run(id, code as i32, Some(&session.id()))
+    {
+        eprintln!("marv: {}", printable(&e));
+    }
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), session.close()).await;
     drop(mesh);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), meters.flush()).await;
@@ -1017,9 +1282,17 @@ mod tests {
     fn the_qwen_coding_plan_is_refused_and_no_other_provider_is() {
         use marv_provider::ProviderKind::*;
         assert!(headless_refusal(Qwen).is_some_and(|why| why.contains("interactive use only")));
-        for kind in [OpenRouter, Ollama, Zai, ChatGpt, Kimi, DeepSeek] {
+        for kind in [OpenRouter, Ollama, Zai, ChatGpt, Kimi, DeepSeek, Anthropic] {
             assert_eq!(headless_refusal(kind), None, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn the_answer_checkpoint_is_off_in_marv_p_unless_set() {
+        assert_eq!(headless_answer_checkpoint(None, None), 0);
+        assert_eq!(headless_answer_checkpoint(None, Some(12)), 12);
+        assert_eq!(headless_answer_checkpoint(Some(5), Some(12)), 5);
+        assert_eq!(headless_answer_checkpoint(Some(0), Some(12)), 0);
     }
 
     #[test]

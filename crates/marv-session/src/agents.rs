@@ -22,8 +22,21 @@ use crate::skills::{cap_body, valid_name};
 /// What subagents may use. Never `agent` (no subagents of subagents: no runaway recursion) or `memory` (memory
 /// outlives the session, so only the main agent changes it, with the user's approval). Every other built-in tool is
 /// in `marv_tools::MAIN_AGENT_ONLY`, which `run_tool` refuses in a subagent's call (`marv_tools::floor`).
-pub const SUBAGENT_TOOLS: [&str; 9] =
-    ["read_file", "glob", "grep", "web_fetch", "github", "skill", "edit_file", "write_file", "bash"];
+pub const SUBAGENT_TOOLS: [&str; 13] = [
+    "read_file",
+    "glob",
+    "grep",
+    "codemod",
+    "web_fetch",
+    "web_search",
+    "github",
+    "skill",
+    "edit_file",
+    "write_file",
+    "notebook_edit",
+    "test",
+    "bash",
+];
 
 /// Claude Code's model shorthands: not ids on Marv's providers, so they mean the session's model, like `inherit`.
 const CLAUDE_CODE_MODELS: [&str; 4] = ["inherit", "sonnet", "opus", "haiku"];
@@ -33,6 +46,8 @@ pub enum AgentSource {
     BuiltIn,
     Project,
     Personal,
+    /// An installed plugin's (#313, `crate::plugins`).
+    Plugin,
 }
 
 impl AgentSource {
@@ -41,6 +56,7 @@ impl AgentSource {
             Self::BuiltIn => "built-in",
             Self::Project => "project",
             Self::Personal => "personal",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -76,8 +92,10 @@ fn alias(name: &str) -> &str {
         "Glob" | "LS" => "glob",
         "Grep" => "grep",
         "WebFetch" => "web_fetch",
+        "WebSearch" => "web_search",
         "Edit" | "MultiEdit" => "edit_file",
         "Write" => "write_file",
+        "NotebookEdit" => "notebook_edit",
         "Bash" => "bash",
         "Skill" => "skill",
         other => other,
@@ -98,8 +116,8 @@ pub fn general_purpose() -> AgentType {
 
 /// The built-in `explore` type's tools: reading and searching only. No edits, no bash, so nothing it does changes the
 /// project, whatever the parent's mode (yolo included): the tools it isn't given aren't offered to it, and a call to
-/// one is an unknown tool. web_fetch taints it as it does any agent (`TaintState::for_subagent`).
-pub const EXPLORE_TOOLS: [&str; 4] = ["read_file", "grep", "glob", "web_fetch"];
+/// one is an unknown tool. web_fetch and web_search taint it as they do any agent (`TaintState::for_subagent`).
+pub const EXPLORE_TOOLS: [&str; 5] = ["read_file", "grep", "glob", "web_fetch", "web_search"];
 
 /// How the system prompt lists `explore`. The oracle drops its line (`marv_oracle::runner::MARV_RS_TEXT`).
 pub const EXPLORE_DESCRIPTION: &str = "Read-only search: finding where something is defined or used, how a part of the code works, or answering a question across many files. Can't change files or run commands. Prefer it to general-purpose for any search.";
@@ -257,7 +275,7 @@ mod tests {
         assert!(parse_tools(Some(&json!(["agent"])), "f").unwrap_err().contains("subagents can't use \"agent\""));
         assert!(parse_tools(Some(&json!("memory")), "f").is_err());
         assert!(parse_tools(Some(&json!(3)), "f").unwrap_err().contains("should be a list"));
-        assert_eq!(parse_tools(None, "f").unwrap().len(), 9);
+        assert_eq!(parse_tools(None, "f").unwrap().len(), 13);
     }
 
     #[test]
@@ -285,7 +303,7 @@ mod tests {
         let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["explore", "general-purpose"]);
         let explore = find_agent(&agents, "explore").unwrap();
-        assert_eq!(explore.tools, ["read_file", "grep", "glob", "web_fetch"]);
+        assert_eq!(explore.tools, ["read_file", "grep", "glob", "web_fetch", "web_search"]);
         assert_eq!(explore.source, AgentSource::BuiltIn);
         assert_eq!(explore.model, None, "the session's model unless an agent file says otherwise");
         assert!(!explore.body.is_empty());

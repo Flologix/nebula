@@ -45,6 +45,8 @@
 //!   [`ReplyAssembler::finish`] (the finish-reason chunk often arrives after the usage chunk),
 //!   as [`marv_core::ReplyEnd`]; the trajectory's `request` record carries both. The raw
 //!   response payloads are collected only when `StreamOptions::debug_raw` was on (`MARV_DEBUG_RAW`).
+//! - **#175 images**: a user turn's images go first in its content, as `image_url` parts with a data URL, then its
+//!   text part. A turn without images keeps its plain-string content, so text-only requests keep their bytes.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -241,7 +243,7 @@ pub fn needs_cache_breakpoints(model: &str) -> bool {
 
 // ---- Request (wire) types. Field order here is the byte order on the wire: don't reorder. ----
 
-/// Message content: a plain string, or parts when a cache breakpoint is attached (#56).
+/// Message content: a plain string, or parts when a cache breakpoint is attached (#56) or images are (#175).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum WireContent {
@@ -253,10 +255,10 @@ pub enum WireContent {
 pub struct WirePart {
     #[serde(rename = "type")]
     pub kind: &'static str,
-    /// A text part's text (never empty: an empty text part is rejected); an image part has none.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub text: String,
-    /// marv-rs: an image part's `data:` URL.
+    /// A text part's text; an image part has none (and an empty text part is rejected: never sent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// #175 (and marv-rs's tool images): `{"url": "data:image/png;base64,…"}` on an `image_url` part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_url: Option<WireImageUrl>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,17 +272,35 @@ pub struct WireImageUrl {
 
 impl WirePart {
     fn text(text: impl Into<String>) -> Self {
-        Self { kind: "text", text: text.into(), image_url: None, cache_control: None }
+        Self { kind: "text", text: Some(text.into()), image_url: None, cache_control: None }
+    }
+
+    /// An `image_url` part with `url` (a `data:` URL).
+    fn image_url(url: String) -> Self {
+        Self { kind: "image_url", text: None, image_url: Some(WireImageUrl { url }), cache_control: None }
     }
 
     fn image(image: &marv_core::image::Image) -> Self {
-        Self {
-            kind: "image_url",
-            text: String::new(),
-            image_url: Some(WireImageUrl { url: image.data_url() }),
-            cache_control: None,
-        }
+        Self::image_url(image.data_url())
     }
+}
+
+/// A user turn's content (#175): its images as `image_url` parts, then its text; plain text when it has none.
+fn user_content(text: &str, images: &[marv_core::ImagePart]) -> WireContent {
+    if images.is_empty() {
+        return WireContent::Text(text.to_string());
+    }
+    let mut parts: Vec<WirePart> = images
+        .iter()
+        .map(|image| match image.present() {
+            true => WirePart::image_url(image.data_url()),
+            false => WirePart::text(image.missing_note()),
+        })
+        .collect();
+    if !text.is_empty() {
+        parts.push(WirePart::text(text.to_string()));
+    }
+    WireContent::Parts(parts)
 }
 
 /// An [`ChatTurn::Images`] turn's parts: the images when the request carries them, else a line naming each.
@@ -416,14 +436,17 @@ pub fn to_messages(history: &[ChatTurn], system: Option<&str>, breakpoints: bool
             ChatTurn::Tool { .. } => {}
             _ => flush(&mut messages, &mut pending),
         }
-        // A user turn right after images joins the message they're in: never two user messages in a row.
-        if let (ChatTurn::User { text: t }, Some(WireMessage::User { content: WireContent::Parts(parts) })) =
+        // A user turn right after images joins the message they're in: never two user messages in a row. Its own
+        // attached images (#175) come with it, before its text.
+        if let (ChatTurn::User { text: t, images }, Some(WireMessage::User { content: WireContent::Parts(parts) })) =
             (turn, messages.last_mut())
             && i > 0
             && matches!(history[i - 1], ChatTurn::Images { .. })
         {
-            if !t.is_empty() {
-                parts.push(WirePart::text(t.clone()));
+            match user_content(t, images) {
+                WireContent::Parts(own) => parts.extend(own),
+                WireContent::Text(t) if !t.is_empty() => parts.push(WirePart::text(t)),
+                WireContent::Text(_) => {}
             }
             continue;
         }
@@ -448,7 +471,7 @@ pub fn to_messages(history: &[ChatTurn], system: Option<&str>, breakpoints: bool
 fn wire_turn(turn: &ChatTurn) -> WireMessage {
     let text = |s: &str| WireContent::Text(s.to_string());
     match turn {
-        ChatTurn::User { text: t } => WireMessage::User { content: text(t) },
+        ChatTurn::User { text: t, images } => WireMessage::User { content: user_content(t, images) },
         ChatTurn::Assistant { text: t, tool_calls, reasoning } => WireMessage::Assistant {
             content: text(t),
             tool_calls: (!tool_calls.is_empty()).then(|| {
@@ -475,17 +498,14 @@ fn mark(message: &mut WireMessage) {
         WireMessage::Assistant { content, .. } => content,
     };
     match content {
-        WireContent::Text(t) => {
-            // An empty text part is rejected by Anthropic: leave such a message unmarked.
-            if !t.is_empty() {
-                *content =
-                    WireContent::Parts(vec![WirePart { cache_control: Some(EPHEMERAL), ..WirePart::text(std::mem::take(t)) }]);
-            }
+        // An empty text part is rejected by Anthropic: leave such a message unmarked.
+        WireContent::Text(t) if !t.is_empty() => {
+            *content = WireContent::Parts(vec![WirePart { cache_control: Some(EPHEMERAL), ..WirePart::text(std::mem::take(t)) }]);
         }
-        // marv-rs: a message with images is marked on its last part.
+        WireContent::Text(_) => {}
         WireContent::Parts(parts) => {
-            if let Some(part) = parts.last_mut() {
-                part.cache_control = Some(EPHEMERAL);
+            if let Some(last) = parts.last_mut() {
+                last.cache_control = Some(EPHEMERAL);
             }
         }
     }
@@ -693,6 +713,7 @@ impl ReplyAssembler {
                 prompt_tokens: u.prompt_tokens,
                 completion_tokens: u.completion_tokens,
                 cached_tokens: u.prompt_tokens_details.and_then(|d| d.cached_tokens),
+                cache_write_tokens: None,
                 cost: u.cost,
             });
         }
@@ -906,11 +927,11 @@ pub(crate) fn with_continuation<R>(
 ) -> R {
     let len = history.len();
     if let Some(note) = note {
-        history.push(ChatTurn::User { text: note.to_string() });
+        history.push(ChatTurn::user(note.to_string()));
     }
     if !kept.is_empty() {
         history.push(ChatTurn::Assistant { text: kept.to_string(), tool_calls: Vec::new(), reasoning: None });
-        history.push(ChatTurn::User { text: DROPPED_STREAM_NOTE.to_string() });
+        history.push(ChatTurn::user(DROPPED_STREAM_NOTE.to_string()));
     }
     let result = f(history);
     history.truncate(len);
@@ -1419,13 +1440,13 @@ mod tests {
     #[test]
     fn images_join_their_message_or_follow_the_results_that_opened_them() {
         let history = vec![
-            ChatTurn::User { text: "look".into() },
+            ChatTurn::user("look"),
             images(&["shot.png"]),
             ChatTurn::Assistant { text: "".into(), tool_calls: vec![call("c1", "{}"), call("c2", "{}")], reasoning: None },
             ChatTurn::Tool { call_id: "c1".into(), name: "read_file".into(), text: "Image".into() },
             ChatTurn::Tool { call_id: "c2".into(), name: "read_file".into(), text: "Image".into() },
             images(&["a.png", "b.png"]),
-            ChatTurn::User { text: "a note".into() },
+            ChatTurn::user("a note"),
         ];
         let wire = serde_json::to_value(to_messages(&history, None, false)).unwrap();
         let wire = wire.as_array().unwrap();
@@ -1447,7 +1468,7 @@ mod tests {
     /// Only the newest images are carried; an older one is named, and the cache mark goes on a message's last part.
     #[test]
     fn older_images_are_named_and_a_marked_message_with_images_marks_its_last_part() {
-        let mut history = vec![ChatTurn::User { text: "go".into() }, images(&["old.png"])];
+        let mut history = vec![ChatTurn::user("go"), images(&["old.png"])];
         for n in 0..marv_core::image::IMAGES_SENT {
             history.push(ChatTurn::Assistant {
                 text: "".into(),
@@ -1471,7 +1492,7 @@ mod tests {
 
     fn history() -> Vec<ChatTurn> {
         vec![
-            ChatTurn::User { text: "hi".into() },
+            ChatTurn::user("hi"),
             ChatTurn::Assistant { text: "".into(), tool_calls: vec![call("c1", "{\"path\": \"a.ts\"}")], reasoning: None },
             ChatTurn::Tool { call_id: "c1".into(), name: "read_file".into(), text: "contents".into() },
         ]
@@ -1683,7 +1704,13 @@ mod tests {
         assert_eq!(
             events[0],
             ProviderEvent::Usage(
-                Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: Some(80), cost: Some(0.002) },
+                Usage {
+                    prompt_tokens: 100,
+                    completion_tokens: 5,
+                    cached_tokens: Some(80),
+                    cost: Some(0.002),
+                    cache_write_tokens: None
+                },
                 ReplyEnd::default()
             )
         );
@@ -1702,7 +1729,7 @@ mod tests {
         assert_eq!(
             events[1],
             ProviderEvent::Usage(
-                Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: None, cost: None },
+                Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: None, cost: None, cache_write_tokens: None },
                 ReplyEnd { finish_reason: Some("stop".into()), raw_response: None, quota: None, rate_limit: None }
             )
         );
@@ -1725,7 +1752,7 @@ mod tests {
             [
                 ProviderEvent::TextDelta("hi".into()),
                 ProviderEvent::Usage(
-                    Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: None, cost: None },
+                    Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: None, cost: None, cache_write_tokens: None },
                     ReplyEnd { finish_reason: Some("stop".into()), raw_response: None, quota: None, rate_limit: None }
                 ),
                 ProviderEvent::Done { reason: Some("stop".into()) }

@@ -66,7 +66,7 @@ pub(crate) fn finished_words(ended_ms: u64, now_ms: u64) -> String {
 /// The conversation's stored compaction summary, if it was compacted: what `compacted_history` put first.
 pub(crate) fn summary_of(conversation: &[ChatTurn]) -> Option<String> {
     match conversation.first()? {
-        ChatTurn::User { text } => text.strip_prefix(marv_agent::compact::COMPACTED_PREFIX).map(|s| s.trim().to_string()),
+        ChatTurn::User { text, .. } => text.strip_prefix(marv_agent::compact::COMPACTED_PREFIX).map(|s| s.trim().to_string()),
         _ => None,
     }
 }
@@ -238,7 +238,7 @@ mod tests {
         for leak in ["secrets/.env", "sk-live", "Woken by"] {
             assert!(!served.contains(leak), "{leak}: {served}");
         }
-        assert_eq!(summary_of(&[ChatTurn::User { text: "hi".into() }]), None, "not compacted: no summary");
+        assert_eq!(summary_of(&[ChatTurn::user("hi")]), None, "not compacted: no summary");
     }
 
     #[test]

@@ -127,7 +127,13 @@ async fn turn_with(
 fn costing(calls: Vec<marv_core::ToolCall>, usd: f64) -> Vec<marv_core::ProviderEvent> {
     let mut events: Vec<marv_core::ProviderEvent> = calls.into_iter().map(marv_core::ProviderEvent::ToolCall).collect();
     events.push(marv_core::ProviderEvent::Usage(
-        marv_core::Usage { prompt_tokens: 100, completion_tokens: 10, cached_tokens: None, cost: Some(usd) },
+        marv_core::Usage {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            cost: Some(usd),
+        },
         marv_core::ReplyEnd::default(),
     ));
     events.push(marv_core::ProviderEvent::Done { reason: Some("tool_calls".into()) });
@@ -381,7 +387,13 @@ async fn usage_events_carry_no_text() {
         vec![
             marv_core::ProviderEvent::TextDelta("The notes say ORANGE-WALRUS.".into()),
             marv_core::ProviderEvent::Usage(
-                marv_core::Usage { prompt_tokens: 120, completion_tokens: 9, cached_tokens: Some(100), cost: Some(0.01) },
+                marv_core::Usage {
+                    prompt_tokens: 120,
+                    completion_tokens: 9,
+                    cached_tokens: Some(100),
+                    cache_write_tokens: None,
+                    cost: Some(0.01),
+                },
                 marv_core::ReplyEnd::default(),
             ),
             marv_core::ProviderEvent::Done { reason: Some("stop".into()) },

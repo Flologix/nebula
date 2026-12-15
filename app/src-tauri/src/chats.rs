@@ -3379,7 +3379,7 @@ done
             .iter()
             .rev()
             .find_map(|t| match t {
-                marv_core::ChatTurn::User { text } => Some(text.clone()),
+                marv_core::ChatTurn::User { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .unwrap_or_default()

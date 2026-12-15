@@ -70,6 +70,10 @@
 //!   line; one a request already carried (an empty reply's retry resends it) is never rewritten, so they wait. Each
 //!   yields a `SentNow` once it's in the history. Nothing is stopped for one. Not during a cancel, and not after the
 //!   run ended: the session hands those back.
+//! - **Background subagents' reports** (`background`, [`crate::background`]; marv-rs #319): delivered with the
+//!   "send now" messages, at the same boundaries and by the same rules, as Marv's note after the person's words (a
+//!   `Note` of kind `BackgroundAgent` each). With `wait_for_background` (`marv -p`), a plain answer while some still
+//!   run doesn't end the run: it waits for the next report (or a stop, or the deadline) and reads it in one more step.
 //! - Marv #63 **overflow recovery**: a reply that failed because the request was longer than the window
 //!   (`marv_provider::errors::is_context_overflow`) goes to `on_overflow` when it's set: nothing of the failed reply
 //!   enters the history, an [`LoopEvent::Overflow`] replaces the `Error`, and `Recovered` sends the same step again
@@ -114,6 +118,11 @@
 //!   Flash did it in 9 of 46 failed Terminal-Bench runs and none of 36 passes. The loop tells the model so
 //!   ([`crate::announce::SELF_SUMMARY_NOTE`]) and goes on, up to three times a turn, logged as an `AnnouncedStep`.
 //!   Past that the run ends (never also continued as an announced step).
+//! - **"Tests pass" with nothing run** (marv-rs): a plain answer that says the tests or the build pass
+//!   ([`crate::claims::claims_a_passing_check`]) when a call in this turn changed a file and no command
+//!   (`ToolKind::Execute`) ran after it (`LoopState::unchecked_change`) gets [`crate::claims::UNCHECKED_CLAIM_NOTE`]
+//!   and one more step, once per turn (a `Note` of kind `UncheckedClaim`, no event of its own). An answer that announces
+//!   its next step is continued as #90 first. Like #90's continue, it's an ordinary step toward `max_steps`.
 //! - **#58 parallel read-only tools**: Marv runs only consecutive `agent` calls together
 //!   (`isParallel`). Here [`ToolRunner::concurrent`] decides, defaulting to `ToolKind::Read`; the
 //!   session also returns true for `agent`. Anything else is a barrier.
@@ -168,6 +177,14 @@
 //!   `read_file` again after a truncated page is run with the next page's offset (for the runner only: the history keeps
 //!   the call's own bytes) and its result starts with [`read_on_note`] ([`crate::repetition::ReadPages`]). read_file's
 //!   own text stays Marv's (`Use offset=N to read more.` ends every truncated page already).
+//! - **Answer checkpoint** (marv-rs, #289): asked to "check my config", a model ran 32 commands over three minutes and
+//!   never replied, each step adding evidence that didn't change the answer. With `answer_checkpoint` N (the session's
+//!   main agent in the TUI: [`DEFAULT_ANSWER_CHECKPOINT`]; `marv -p` and the SDK: off unless `answerCheckpoint` or
+//!   `--answer-checkpoint` sets it, since unattended runs are often all bash; 0 off), once N calls have run since the
+//!   model last wrote text to the user, in a turn that changed no files, [`answer_checkpoint_note`] goes into the
+//!   history once a turn, after the step's `after_step` note. It's appended like every note (the system prompt is
+//!   untouched), so the cache holds. A turn whose calls changed a file (`ToolRun::changed`) is doing a task, not
+//!   answering a question: it never gets the note.
 //! - A tool's first poll happens right after launch (Marv: `runTool` is called synchronously), so
 //!   what it does first (an approval, a cancel) is seen before the next call of the group is shown.
 //! - The text-loop check position is reset on `Retry` too (Marv forgot it, so after a retry the
@@ -191,6 +208,7 @@ use tokio_util::sync::CancellationToken;
 pub use crate::announce::{
     ANNOUNCED_STEP_NOTE, MAX_SELF_SUMMARY_CONTINUES, SELF_SUMMARY_NOTE, announces_next_step, summarizes_itself,
 };
+pub use crate::claims::{UNCHECKED_CLAIM_NOTE, claims_a_passing_check};
 use crate::repetition::{
     FailureLoopState, LoopVerdict, ReadPages, ToolCallKey, ToolLoopState, detect_text_repetition, failing_command_note,
     make_tool_key, only_reads, read_on_note, tool_loop_detected, with_offset,
@@ -311,6 +329,17 @@ pub fn refused_call_note(reason: &str) -> String {
     let reason = reason.trim().trim_end_matches('.');
     format!(
         "Marv: not run. This exact call was refused for: {reason}. Change the arguments (only send the fields this action uses), or tell the user it can't be done."
+    )
+}
+
+/// #289: tool calls since the model last wrote to the user, in a turn that changed no files, before
+/// [`answer_checkpoint_note`] goes in. The session's main agent only (`AgentOptions::answer_checkpoint`).
+pub const DEFAULT_ANSWER_CHECKPOINT: u32 = 12;
+
+/// #289: the once-a-turn note after `calls` tool calls with no text to the user and no file changed.
+pub fn answer_checkpoint_note(calls: u32) -> String {
+    format!(
+        "(Automatic note from Marv, the program running you) You've run {calls} tool calls without answering. If you can already answer the user, answer now and offer to go deeper; otherwise say in one line what's still missing."
     )
 }
 
@@ -528,9 +557,15 @@ pub struct ToolRun {
     /// The call failed validation and the tool never ran (#267: marv-tools' `ToolOutput::invalid`): the reason. The
     /// same call will fail the same way, so the loop refuses an identical repeat with [`refused_call_note`].
     pub invalid: Option<String>,
+    /// The turn ends after this step (#327: marv-tools' `ToolOutput::ends_turn`, `wake_me`): no further request.
+    pub ends_turn: bool,
     /// Display-only payload the loop never reads (marv-tools' `DiffShown`); the UI downcasts it.
     /// Never sent to the model.
     pub display: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// #321: the python tool's figures, as images for a model that reads them (the session decides, and checks and
+    /// re-encodes them). The loop sends them after the step's results, in a user turn of Marv's ([`figures_note`]):
+    /// a tool result carries text only on every wire.
+    pub images: Vec<marv_core::ImagePart>,
 }
 
 impl ToolRun {
@@ -545,9 +580,18 @@ impl ToolRun {
             approval: ApprovalRecord::None,
             door: None,
             invalid: None,
+            ends_turn: false,
             display: None,
+            images: Vec::new(),
         }
     }
+}
+
+/// #321: what goes with the figures a step's python calls drew, and #320's browser screenshots (the images follow it
+/// in the same user turn).
+pub fn figures_note(images: &[marv_core::ImagePart]) -> String {
+    let names: Vec<&str> = images.iter().map(|i| i.name.as_str()).collect();
+    format!("Marv: the images your tool calls made (python figures, browser screenshots), attached: {}.", names.join(", "))
 }
 
 /// How the loop runs tools. Implemented by `marv-session` (wrapping marv-tools' `run_tool` with
@@ -609,8 +653,16 @@ pub enum NoteKind {
     StepLimit,
     AnnouncedStep,
     SelfSummary,
+    /// [`UNCHECKED_CLAIM_NOTE`]: the reply said the tests pass with nothing run since the turn's last change.
+    UncheckedClaim,
     /// `after_step`'s note (the typecheck, the project's checks).
     AfterStep,
+    /// [`answer_checkpoint_note`] (#289).
+    AnswerCheckpoint,
+    /// A background subagent's report (#319, [`crate::background`]).
+    BackgroundAgent,
+    /// [`figures_note`] (#321): the python tool's figures went to the model as images.
+    Figures,
 }
 
 impl NoteKind {
@@ -627,7 +679,11 @@ impl NoteKind {
             Self::StepLimit => "step_limit",
             Self::AnnouncedStep => "announced_step",
             Self::SelfSummary => "self_summary",
+            Self::UncheckedClaim => "unchecked_claim",
             Self::AfterStep => "after_step",
+            Self::AnswerCheckpoint => "answer_checkpoint",
+            Self::BackgroundAgent => "background_agent",
+            Self::Figures => "figures",
         }
     }
 }
@@ -774,6 +830,9 @@ pub type AfterStep = Arc<dyn Fn(Vec<ToolRun>) -> BoxFuture<'static, Option<Strin
 /// Runtime-kernel §16.7: asked before every request the loop sends (each step's, a retry's, a continuation's, the
 /// overflow resend's, the wrap-up's): `false` ends the run (aborted) without sending it.
 pub type BeforeRequest = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
+/// marv-rs #303: asked before each request; `Some(tools)` replaces the tool list from that request on (plan mode was
+/// approved mid-turn, and every tool is back). One cache miss, once: the list then stays.
+pub type Retool = Arc<dyn Fn() -> Option<Vec<ToolSpec>> + Send + Sync>;
 /// A call to record and run instead, or `None` to keep it.
 pub type RewriteCall = Arc<dyn Fn(&ToolCall) -> Option<ToolCall> + Send + Sync>;
 
@@ -811,9 +870,23 @@ pub struct AgentOptions {
     /// The person's "send now" messages, appended at the next step boundary ([`crate::send_now`]). The session sets
     /// it for the main agent only.
     pub send_now: Option<SendNow>,
+    /// #319: the session's background subagents' reports, appended at the next step boundary like `send_now`. The
+    /// session sets it for the main agent only.
+    pub background: Option<crate::background::BackgroundReports>,
+    /// #319: a plain answer while background subagents still run waits for them instead of ending the run
+    /// (`marv -p`: nobody would read their reports otherwise).
+    pub wait_for_background: bool,
     /// marv-rs: when the run must be done (`marv -p --time-limit`): the time-left footer, the wrap-up note, and the
     /// stop at the deadline (the module doc's "Run deadline"). None: no limit.
     pub deadline: Option<std::time::Instant>,
+    /// #289: after this many tool calls with no text to the user, in a turn that changed no files,
+    /// [`answer_checkpoint_note`] goes in once. 0 (the default here; the session sets its main agent's): never.
+    pub answer_checkpoint: u32,
+    /// marv-rs #303: a new tool list mid-run ([`Retool`]). None: the list is fixed for the run.
+    pub retool: Option<Retool>,
+    /// Where each request asks for its permit (`marv_core::permits`, Flologix/marv-os#6), held while the reply
+    /// streams. Default: no host policy, every request goes at once.
+    pub permits: marv_core::permits::Gate,
 }
 
 impl AgentOptions {
@@ -844,7 +917,12 @@ impl AgentOptions {
             wrap_up_at_limit: false,
             debug_raw: false,
             send_now: None,
+            background: None,
+            wait_for_background: false,
             deadline: None,
+            answer_checkpoint: 0,
+            retool: None,
+            permits: Default::default(),
         }
     }
 }
@@ -1113,6 +1191,8 @@ enum Phase {
         wrap_up: Option<String>,
         /// This request's own stop (a child of the run's), so the deadline's wrap-up can drop just it.
         request: CancellationToken,
+        /// The host's permit for this request, given back when the reply is done (the phase moves on).
+        permit: marv_core::permits::Permit,
     },
     Tools(Tools),
     /// The step's calls are all answered: `on_full`.
@@ -1121,6 +1201,8 @@ enum Phase {
     /// message when it was the wrap-up request).
     Overflow(String, Option<String>),
     AfterStep(Vec<ToolRun>),
+    /// #319: a plain answer came while background subagents run (`wait_for_background`): wait for their next report.
+    WaitBackground,
 }
 
 /// The loop's state between pulls. A resumable state machine instead of Marv's generator:
@@ -1153,6 +1235,10 @@ pub struct LoopState {
     announced: bool,
     /// How many unasked self-summaries this turn continued past ([`summarizes_itself`]).
     summarized: u32,
+    /// A call in this turn changed a file and no command (`ToolKind::Execute`) has run since ([`crate::claims`]).
+    unchecked_change: bool,
+    /// This turn already got [`UNCHECKED_CLAIM_NOTE`] (once per turn).
+    claim_noted: bool,
     tool_loop: ToolLoopState,
     /// (tool, normalized args) → hash of what it returned last time. A call repeated with the same
     /// result is a loop; one whose result changes each time (the next item from a queue) is new work.
@@ -1187,6 +1273,10 @@ pub struct LoopState {
     reasoning_cut_off: bool,
     /// A repeated truncated `read_file` reads on ([`crate::repetition::ReadPages`]).
     read_pages: ReadPages,
+    /// #289: calls that ran since the model last wrote text to the user.
+    quiet_calls: u32,
+    /// #289: a call in this turn changed a file, or the answer checkpoint's note went in: no (more) note this turn.
+    checkpoint_done: bool,
 }
 
 impl LoopState {
@@ -1205,6 +1295,8 @@ impl LoopState {
             deadline_warned: false,
             reasoning_cut_off: false,
             read_pages: ReadPages::default(),
+            quiet_calls: 0,
+            checkpoint_done: false,
             options,
             queue: VecDeque::new(),
             finished: false,
@@ -1217,6 +1309,8 @@ impl LoopState {
             degenerates: 0,
             announced: false,
             summarized: 0,
+            unchecked_change: false,
+            claim_noted: false,
             tool_loop: ToolLoopState::default(),
             last_result: Default::default(),
             failures: FailureLoopState::default(),
@@ -1373,6 +1467,9 @@ impl LoopState {
                     return self.finish(StopReason::Aborted);
                 }
                 // The lock is never held across an await: the adapter serializes the snapshot at once.
+                if let Some(tools) = self.options.retool.as_ref().and_then(|retool| retool()) {
+                    self.options.tools = tools;
+                }
                 let snapshot = self.options.history.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 self.sent_len = snapshot.len();
                 let request = self.options.cancel.child_token();
@@ -1389,10 +1486,19 @@ impl LoopState {
                         CUT_OFF_RETRY_EFFORT
                     }),
                 };
+                // The host's permit first (a busy provider or machine makes the step wait here). A stop while it waits
+                // goes on to the provider, which sends nothing for a stopped request and ends the stream.
+                let permit = tokio::select! {
+                    biased;
+                    () = request.cancelled() => marv_core::permits::Permit::free(),
+                    permit = self.options.permits.acquire(marv_core::permits::Need::ModelRequest {
+                        provider: self.options.provider.name().to_string(),
+                    }) => permit,
+                };
                 let stream = self.options.provider.stream(&snapshot, options);
-                self.phase = Phase::Streaming { stream, reply: StepReply::default(), wrap_up, request };
+                self.phase = Phase::Streaming { stream, reply: StepReply::default(), wrap_up, request, permit };
             }
-            Phase::Streaming { mut stream, mut reply, wrap_up, request } => {
+            Phase::Streaming { mut stream, mut reply, wrap_up, request, permit } => {
                 // The wrap-up time came while the reply has only reasoned: drop it and ask again with the note.
                 let warn_at = self.wrap_up_at(&reply, wrap_up.is_some());
                 if warn_at.is_some_and(|at| std::time::Instant::now() >= at) {
@@ -1415,7 +1521,7 @@ impl LoopState {
                         if reply.looped {
                             self.decide(reply, wrap_up);
                         } else {
-                            self.phase = Phase::Streaming { stream, reply, wrap_up, request };
+                            self.phase = Phase::Streaming { stream, reply, wrap_up, request, permit };
                         }
                     }
                     Next::Event(None) => self.decide(reply, wrap_up),
@@ -1444,7 +1550,23 @@ impl LoopState {
                 self.phase = Phase::AfterStep(runs);
             }
             Phase::Overflow(message, wrap_up) => self.overflow(message, wrap_up).await,
-            Phase::AfterStep(runs) => {
+            Phase::AfterStep(mut runs) => {
+                // #327: a call that ends the turn (wake_me) stops it after this step, its checks done, with no further
+                // request: there's nothing to do until the wake-up.
+                let ends_turn = runs.iter().any(|r| r.ends_turn);
+                // #321: the step's figures, after every result and before the checks' note (which merges into it).
+                let images: Vec<marv_core::ImagePart> = runs.iter_mut().flat_map(|r| std::mem::take(&mut r.images)).collect();
+                if !images.is_empty() {
+                    let note = figures_note(&images);
+                    crate::compact::push_user_with(
+                        &mut self.options.history.lock().unwrap_or_else(|e| e.into_inner()),
+                        &note,
+                        images,
+                    );
+                    self.emit(LoopEvent::Note { kind: NoteKind::Figures, text: note });
+                }
+                self.quiet_calls += runs.len() as u32;
+                self.checkpoint_done |= runs.iter().any(|r| !r.changed.is_empty());
                 if let Some(after_step) = self.options.after_step.clone() {
                     let note = after_step(runs).await;
                     if self.aborted() {
@@ -1454,8 +1576,50 @@ impl LoopState {
                         self.push_note(NoteKind::AfterStep, &note);
                     }
                 }
+                if ends_turn {
+                    return self.finish(StopReason::End);
+                }
+                self.answer_checkpoint();
                 self.next_step();
             }
+            Phase::WaitBackground => {
+                if let Some(background) = self.options.background.clone() {
+                    let cancel = self.options.cancel.clone();
+                    tokio::select! {
+                        () = background.wait() => {}
+                        () = cancel.cancelled() => {}
+                    }
+                }
+                if self.aborted() {
+                    return self.finish(StopReason::Aborted);
+                }
+                if self.can_deliver() {
+                    return self.next_step();
+                }
+                if self.waits_for_background() {
+                    self.phase = Phase::WaitBackground;
+                } else {
+                    self.finish(StopReason::End);
+                }
+            }
+        }
+    }
+
+    /// #319: whether a run about to end on a plain answer waits for background subagents instead: some still run,
+    /// the run must wait for them (`wait_for_background`), and the step that reads their reports isn't at the limit.
+    fn waits_for_background(&self) -> bool {
+        self.options.wait_for_background
+            && self.options.background.as_ref().is_some_and(|b| b.running() > 0)
+            && !at_step_limit(self.step + 1, self.options.max_steps)
+    }
+
+    /// #289: the once-a-turn nudge to answer, after `answer_checkpoint` calls with no text to the user and no file
+    /// changed.
+    fn answer_checkpoint(&mut self) {
+        let every = self.options.answer_checkpoint;
+        if every > 0 && !self.checkpoint_done && self.quiet_calls >= every {
+            self.checkpoint_done = true;
+            self.push_note(NoteKind::AnswerCheckpoint, &answer_checkpoint_note(self.quiet_calls));
         }
     }
 
@@ -1587,6 +1751,10 @@ impl LoopState {
                 if !reply.text.is_empty() {
                     self.emit(LoopEvent::Assistant { text: reply.text.clone() });
                 }
+                // #289: the user heard from the model: the answer checkpoint counts again from here.
+                if !reply.text.trim().is_empty() {
+                    self.quiet_calls = 0;
+                }
                 self.text_loops = 0;
                 match outcome {
                     StepOutcome::Error(message) => {
@@ -1628,7 +1796,7 @@ impl LoopState {
                 // The rewritten history may have lost the step limit's note: the wrap-up asks for it again.
                 if wrap_up.is_some() {
                     let last = self.options.history.lock().unwrap_or_else(|e| e.into_inner()).last().cloned();
-                    if !matches!(last, Some(ChatTurn::User { text }) if text.ends_with(STEP_LIMIT_NOTE)) {
+                    if !matches!(last, Some(ChatTurn::User { text, .. }) if text.ends_with(STEP_LIMIT_NOTE)) {
                         self.push_note(NoteKind::StepLimit, STEP_LIMIT_NOTE);
                     }
                 }
@@ -1749,6 +1917,18 @@ impl LoopState {
                     return self.next_step();
                 }
             }
+            // "All tests pass" with nothing run since this turn's last change: once per turn, ask for the run or a
+            // plain "not run" (`crate::claims`).
+            if !aborted && self.unchecked_change && !self.claim_noted && claims_a_passing_check(&reply.text) {
+                self.claim_noted = true;
+                self.push_note(NoteKind::UncheckedClaim, UNCHECKED_CLAIM_NOTE);
+                return self.next_step();
+            }
+            // #319: `marv -p` doesn't end while its background subagents run: their reports are read first.
+            if !aborted && self.waits_for_background() {
+                self.phase = Phase::WaitBackground;
+                return;
+            }
             return self.finish(if aborted { StopReason::Aborted } else { StopReason::End });
         }
         let runner = &self.options.runner;
@@ -1789,28 +1969,33 @@ impl LoopState {
     /// "Send now": appends the person's waiting messages as user messages, if the history is at a step boundary
     /// (every call answered: never between a call and its result), and says so. True when any went in. Not while
     /// the run is being stopped: they stay waiting, and the session hands them back.
+    /// #319: background subagents' reports go in the same way, after the person's words (theirs come first: what the
+    /// person said is what the model should weigh first), each logged as a `BackgroundAgent` note.
     fn deliver_sent_now(&mut self) -> bool {
-        let Some(send_now) = self.options.send_now.clone() else { return false };
         if !self.can_deliver() {
             return false;
         }
-        let texts = {
+        let (texts, reports) = {
             let mut history = self.options.history.lock().unwrap_or_else(|e| e.into_inner());
-            let texts = send_now.take();
-            let joined = texts.join("\n\n");
+            let texts = self.options.send_now.as_ref().map(SendNow::take).unwrap_or_default();
+            let reports = self.options.background.as_ref().map(|b| b.take()).unwrap_or_default();
+            let joined = texts.iter().chain(&reports).cloned().collect::<Vec<_>>().join("\n\n");
             // Never two user turns in a row: a user turn that no request has carried yet (the turn's own message, a
             // check's note, a nudge) takes the person's words after a blank line. One already sent is never rewritten.
             match history.last_mut() {
-                Some(ChatTurn::User { text }) => {
+                Some(ChatTurn::User { text, .. }) => {
                     text.push_str("\n\n");
                     text.push_str(&joined);
                 }
-                _ => history.push(ChatTurn::User { text: joined }),
+                _ => history.push(ChatTurn::user(joined)),
             }
-            texts
+            (texts, reports)
         };
         for text in texts {
             self.emit(LoopEvent::SentNow { text });
+        }
+        for text in reports {
+            self.emit(LoopEvent::Note { kind: NoteKind::BackgroundAgent, text });
         }
         true
     }
@@ -1820,8 +2005,9 @@ impl LoopState {
     /// same request again after an empty reply: appending would make two user turns in a row, rewriting it would
     /// break the cache). Then they wait for the next boundary.
     fn can_deliver(&self) -> bool {
-        let Some(send_now) = &self.options.send_now else { return false };
-        if send_now.is_empty() || self.aborted() {
+        let person = self.options.send_now.as_ref().is_some_and(|q| !q.is_empty());
+        let reports = self.options.background.as_ref().is_some_and(|b| !b.is_empty());
+        if !(person || reports) || self.aborted() {
             return false;
         }
         let history = self.options.history.lock().unwrap_or_else(|e| e.into_inner());
@@ -1939,6 +2125,14 @@ impl LoopState {
                 }
                 if run.result.summary.as_deref() != Some("not run") && !run.declined {
                     self.read_pages.record(&call.name, &call.arguments, &run.result.output);
+                    // A command that ran checks whatever it checked; a change after it is unchecked again.
+                    if run.invalid.is_none() {
+                        if self.options.runner.kind(&call) == ToolKind::Execute {
+                            self.unchecked_change = false;
+                        } else if !run.changed.is_empty() {
+                            self.unchecked_change = true;
+                        }
+                    }
                 }
                 let footer = time_left_note(self.options.deadline);
                 self.answer_with(&call, &run.result.output, &footer);
@@ -2044,6 +2238,8 @@ impl LoopState {
 }
 
 /// What came first while a reply streams.
+// One per streamed event, never stored: boxing the event to shrink it would only add an allocation per event.
+#[allow(clippy::large_enum_variant)]
 enum Next {
     Event(Option<ProviderEvent>),
     /// The run's deadline.
@@ -2107,7 +2303,7 @@ mod tests {
     #[test]
     fn answer_all_calls_gives_waiting_calls_a_not_run_result() {
         let history = vec![
-            ChatTurn::User { text: "go".into() },
+            ChatTurn::user("go"),
             ChatTurn::Assistant { text: "".into(), tool_calls: vec![call("c1", "a.ts"), call("c2", "b.ts")], reasoning: None },
             ChatTurn::Tool { call_id: "c1".into(), name: "read_file".into(), text: "a".into() },
         ];
@@ -2115,10 +2311,7 @@ mod tests {
         assert_eq!(answered[..3], history[..]);
         assert!(matches!(&answered[3], ChatTurn::Tool { call_id, text, .. } if call_id == "c2" && text.contains("Interrupted")));
         assert_eq!(answered.len(), 4);
-        let done = vec![
-            ChatTurn::User { text: "hi".into() },
-            ChatTurn::Assistant { text: "hello".into(), tool_calls: vec![], reasoning: None },
-        ];
+        let done = vec![ChatTurn::user("hi"), ChatTurn::Assistant { text: "hello".into(), tool_calls: vec![], reasoning: None }];
         assert_eq!(answer_all_calls(&done), done);
     }
 
@@ -2126,7 +2319,7 @@ mod tests {
     #[test]
     fn answer_all_calls_with_gives_each_waiting_call_its_own_result() {
         let history = vec![
-            ChatTurn::User { text: "go".into() },
+            ChatTurn::user("go"),
             ChatTurn::Assistant { text: "".into(), tool_calls: vec![call("c1", "a.ts"), call("c2", "b.ts")], reasoning: None },
         ];
         let answered = answer_all_calls_with(&history, |c| if c.id == "c1" { "contents".into() } else { not_run::QUIT.into() });
@@ -2407,7 +2600,7 @@ mod tests {
         })
     }
     fn user(text: &str) -> ChatTurn {
-        ChatTurn::User { text: text.into() }
+        ChatTurn::user(text)
     }
     fn tool(id: &str, text: &str) -> ChatTurn {
         ChatTurn::Tool { call_id: id.into(), name: "read_file".into(), text: text.into() }
@@ -2506,6 +2699,92 @@ mod tests {
         }
     }
 
+    /// #289: `steps` single-call steps (reads of `f0`, `f1`, …; `write_file` where `writes` says), then an answer.
+    fn quiet_run(steps: usize, writes: impl Fn(usize) -> bool) -> Arc<ScriptedProvider> {
+        let mut replies: Vec<Vec<ProviderEvent>> = (0..steps)
+            .map(|i| {
+                let name = if writes(i) { "write_file" } else { "read_file" };
+                use_tools(&[ToolCall { id: format!("c{i}"), name: name.into(), arguments: format!(r#"{{"path": "f{i}"}}"#) }])
+            })
+            .collect();
+        replies.push(say("Here's what I found."));
+        Arc::new(ScriptedProvider::new(replies))
+    }
+    /// A runner whose `write_file` changes its file, as the real one says (`ToolRun::changed`).
+    fn writing() -> FakeRunner {
+        FakeRunner {
+            run: Arc::new(|c, _| {
+                let path = arg(&c, "path").as_str().unwrap_or_default().to_string();
+                Box::pin(async move {
+                    let mut run = ok(format!("did {path}"), path.clone());
+                    if c.name == "write_file" {
+                        run.changed = vec![path];
+                    }
+                    Ok(run)
+                })
+            }),
+            parallel: |_| false,
+        }
+    }
+    fn checkpoint_notes(history: &History, events: &[LoopEvent]) -> (usize, usize) {
+        let in_history = snapshot(history)
+            .iter()
+            .filter(|t| matches!(t, ChatTurn::User { text, .. } if text.contains("without answering")))
+            .count();
+        let logged = count(events, |e| matches!(e, LoopEvent::Note { kind: NoteKind::AnswerCheckpoint, .. }));
+        (in_history, logged)
+    }
+
+    #[tokio::test]
+    async fn thirteen_quiet_reads_get_the_answer_checkpoint_once_appended_after_the_twelfth() {
+        let provider = quiet_run(13, |_| false);
+        let h = history(vec![user("check my config")]);
+        let events = collect(AgentOptions { answer_checkpoint: 12, ..options(provider.clone(), &h, writing()) }).await;
+        assert_eq!(end(&events), Some(StopReason::End));
+        assert_eq!(checkpoint_notes(&h, &events), (1, 1));
+        // Appended after the 12th result, so the 13th request is the 12th's history plus the note: nothing rewritten.
+        let requests = provider.requests();
+        let (twelfth, thirteenth) = (&requests[11].0, &requests[12].0);
+        assert_eq!(thirteenth[..twelfth.len()], twelfth[..]);
+        assert!(
+            matches!(thirteenth.last(), Some(ChatTurn::User { text, .. }) if *text == answer_checkpoint_note(12)),
+            "{thirteenth:?}"
+        );
+        assert_eq!(requests[12].1.system.as_deref(), Some("SYSTEM"), "the system prompt is untouched");
+        assert!(answer_checkpoint_note(12).contains("You've run 12 tool calls without answering. If you can already answer the user, answer now and offer to go deeper; otherwise say in one line what's still missing."));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_changed_a_file_or_has_the_checkpoint_off_gets_no_note() {
+        let h = history(vec![user("fix it")]);
+        let events = collect(AgentOptions { answer_checkpoint: 12, ..options(quiet_run(13, |i| i == 3), &h, writing()) }).await;
+        assert_eq!(end(&events), Some(StopReason::End));
+        assert_eq!(checkpoint_notes(&h, &events), (0, 0));
+        // 0 turns it off (and is what a subagent or any other caller gets by default).
+        let h = history(vec![user("check my config")]);
+        let events = collect(options(quiet_run(13, |_| false), &h, writing())).await;
+        assert_eq!(checkpoint_notes(&h, &events), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn text_to_the_user_starts_the_count_again() {
+        let mut replies: Vec<Vec<ProviderEvent>> = Vec::new();
+        for i in 0..8 {
+            let mut step = use_tools(&[call(&format!("a{i}"), &format!("a{i}"))]);
+            if i == 4 {
+                step.insert(0, ProviderEvent::TextDelta("So far the config looks fine.".into()));
+            }
+            replies.push(step);
+        }
+        replies.push(say("Done."));
+        let h = history(vec![user("check")]);
+        let events =
+            collect(AgentOptions { answer_checkpoint: 5, ..options(Arc::new(ScriptedProvider::new(replies)), &h, writing()) })
+                .await;
+        // Calls 1-4 quiet, text with the 5th, then 5..8 is four more: never five in a row.
+        assert_eq!(checkpoint_notes(&h, &events), (0, 0));
+    }
+
     #[tokio::test]
     async fn a_plain_answer_is_one_step() {
         let provider = Arc::new(ScriptedProvider::new(vec![say("Hi!")]));
@@ -2571,6 +2850,28 @@ mod tests {
             assert_eq!(after.1.system, before.1.system, "same system prompt");
             assert_eq!(after.1.tools, before.1.tools, "the same tool definitions");
         }
+    }
+
+    /// #303: a new tool list mid-run goes out from the next request on, and only once it's set.
+    #[tokio::test]
+    async fn retool_changes_the_tools_from_the_next_request() {
+        let provider = Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts")]), say("Done.")]));
+        let h = history(vec![user("go")]);
+        let fewer: Vec<ToolSpec> = specs().into_iter().take(1).collect();
+        let pending = Arc::new(Mutex::new(None::<Vec<ToolSpec>>));
+        let mut options = options(provider.clone(), &h, plain());
+        options.tools = fewer.clone();
+        let taken = pending.clone();
+        options.retool = Some(Arc::new(move || taken.lock().unwrap().take()));
+        let mut events = std::pin::pin!(run_agent(options));
+        while let Some(event) = events.next().await {
+            if matches!(event, LoopEvent::ToolEnd { .. }) {
+                *pending.lock().unwrap() = Some(specs());
+            }
+        }
+        let requests = provider.requests();
+        assert_eq!(requests[0].1.tools, fewer);
+        assert_eq!(requests[1].1.tools, specs());
     }
 
     fn endless(n: usize) -> Vec<Vec<ProviderEvent>> {
@@ -2774,6 +3075,22 @@ mod tests {
         assert_eq!(end(&events), Some(StopReason::Declined));
     }
 
+    /// #327: a call that ends the turn (wake_me) lets the step's other calls run, then ends normally with no further
+    /// request.
+    #[tokio::test]
+    async fn a_call_that_ends_the_turn_stops_after_its_step() {
+        let provider =
+            Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts"), call("c2", "b.ts")]), say("never asked")]));
+        let h = history(vec![user("check back later")]);
+        let ending: RunFn = Arc::new(|c, _| {
+            Box::pin(async move { Ok(ToolRun { ends_turn: c.id == "c1", ..ok(format!("out {}", c.id), c.id.clone()) }) })
+        });
+        let events = collect(options(provider.clone(), &h, FakeRunner { run: ending, parallel: |_| false })).await;
+        assert_eq!(provider.requests().len(), 1, "no request after the wake-up was set");
+        assert_eq!(tool_texts(&h), ["out c1", "out c2"]);
+        assert_eq!(end(&events), Some(StopReason::End));
+    }
+
     #[tokio::test]
     async fn a_provider_error_ends_the_run_and_is_reported() {
         let provider = Arc::new(ScriptedProvider::new(vec![vec![ProviderEvent::Error("Rate limited".into())]]));
@@ -2876,6 +3193,63 @@ mod tests {
         assert_eq!(snapshot(&h), [user(&format!("go\n\n{EMPTY_REPLY_NOTE}")), said("Done.")]);
     }
 
+    /// The host's permits (Flologix/marv-os#6) as one semaphore, recording what each step asked for.
+    struct Slots {
+        slots: Arc<tokio::sync::Semaphore>,
+        asked: std::sync::Mutex<Vec<marv_core::permits::Need>>,
+    }
+    impl marv_core::permits::Permits for Slots {
+        fn acquire(&self, need: marv_core::permits::Need) -> marv_core::permits::PermitFuture {
+            self.asked.lock().unwrap().push(need);
+            let slots = self.slots.clone();
+            Box::pin(async move { marv_core::permits::Permit::holding(slots.acquire_owned().await.unwrap()) })
+        }
+    }
+    fn slots(n: usize) -> Arc<Slots> {
+        Arc::new(Slots { slots: Arc::new(tokio::sync::Semaphore::new(n)), asked: Default::default() })
+    }
+
+    #[tokio::test]
+    async fn each_request_waits_for_the_hosts_permit_and_gives_it_back_when_its_reply_is_done() {
+        let provider = Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts")]), say("Read.")]));
+        let h = history(vec![user("read a")]);
+        let host = slots(1);
+        // Someone else holds the only permit: nothing is sent.
+        let other = host.slots.clone().acquire_owned().await.unwrap();
+        let run = tokio::spawn(collect(AgentOptions {
+            permits: marv_core::permits::Gate::new(host.clone()),
+            ..options(provider.clone(), &h, plain())
+        }));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(provider.requests().is_empty(), "waits for the permit");
+        drop(other);
+        // One permit, two requests: the first reply gave it back.
+        let events = tokio::time::timeout(Duration::from_secs(5), run).await.expect("not stuck").unwrap();
+        assert_eq!(end(&events), Some(StopReason::End));
+        assert_eq!(provider.requests().len(), 2);
+        let scripted = marv_core::permits::Need::ModelRequest { provider: "scripted".into() };
+        assert_eq!(*host.asked.lock().unwrap(), [scripted.clone(), scripted]);
+        assert_eq!(host.slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_waiting_for_a_permit_ends_the_run_unsent() {
+        let provider = Arc::new(ScriptedProvider::new(vec![say("never asked")]));
+        let h = history(vec![user("go")]);
+        let host = slots(0);
+        let cancel = CancellationToken::new();
+        let run = tokio::spawn(collect(AgentOptions {
+            permits: marv_core::permits::Gate::new(host.clone()),
+            ..AgentOptions::new(provider.clone(), h.clone(), "S".into(), specs(), Arc::new(plain()), cancel.clone())
+        }));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+        let events = tokio::time::timeout(Duration::from_secs(5), run).await.expect("not stuck").unwrap();
+        assert_eq!(end(&events), Some(StopReason::Aborted));
+        assert_eq!(host.asked.lock().unwrap().len(), 1);
+        assert!(provider.requests().is_empty() || provider.requests()[0].1.cancel.is_cancelled());
+    }
+
     #[tokio::test]
     async fn each_step_gets_its_own_empty_retries() {
         let provider = Arc::new(ScriptedProvider::new(vec![empty(), use_tools(&[call("c1", "a.ts")]), empty(), say("Done.")]));
@@ -2938,6 +3312,111 @@ mod tests {
         assert_eq!(end(&events), Some(StopReason::End));
     }
 
+    // A reply that says the tests pass when a call in this turn changed a file and nothing ran after it
+    // (`crate::claims`): once per turn, the loop asks for the run or a plain "not run".
+
+    /// write_file changes its path, bash is a command (`Execute`), anything else reads.
+    struct ClaimRunner;
+
+    #[async_trait]
+    impl ToolRunner for ClaimRunner {
+        fn kind(&self, call: &ToolCall) -> ToolKind {
+            match call.name.as_str() {
+                "write_file" => ToolKind::Write,
+                "bash" => ToolKind::Execute,
+                _ => ToolKind::Read,
+            }
+        }
+        async fn run(&self, call: ToolCall, _cancel: CancellationToken) -> Result<ToolRun, MarvError> {
+            let mut run = ok("ok", call.name.clone());
+            if call.name == "write_file" {
+                run.changed = vec!["a.rs".into()];
+            }
+            Ok(run)
+        }
+    }
+
+    fn named(id: &str, name: &str) -> ToolCall {
+        ToolCall { id: id.into(), name: name.into(), arguments: "{}".into() }
+    }
+    fn claim_options(provider: Arc<ScriptedProvider>, history: &History) -> AgentOptions {
+        AgentOptions::new(provider, history.clone(), "SYSTEM".into(), specs(), Arc::new(ClaimRunner), CancellationToken::new())
+    }
+    fn claim_notes(history: &History) -> usize {
+        snapshot(history).iter().filter(|t| matches!(t, ChatTurn::User { text, .. } if text == UNCHECKED_CLAIM_NOTE)).count()
+    }
+
+    #[tokio::test]
+    async fn a_passing_claim_after_an_unchecked_change_gets_one_note() {
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            use_tools(&[named("c1", "write_file")]),
+            say("Fixed the parser. All tests pass."),
+            use_tools(&[named("c2", "bash")]),
+            say("Ran cargo test: 12 passed."),
+        ]));
+        let h = history(vec![user("go")]);
+        let events = collect(claim_options(provider.clone(), &h)).await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 4, "the run did not stop at the claim");
+        assert_eq!(requests[2].0.last(), Some(&user(UNCHECKED_CLAIM_NOTE)));
+        assert_eq!(claim_notes(&h), 1);
+        assert!(events.iter().any(|e| matches!(e, LoopEvent::Note { kind: NoteKind::UncheckedClaim, .. })));
+        assert_eq!(end(&events), Some(StopReason::End));
+    }
+
+    #[tokio::test]
+    async fn a_passing_claim_after_a_command_or_with_no_change_is_left_alone() {
+        // A command ran after the change.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            use_tools(&[named("c1", "write_file")]),
+            use_tools(&[named("c2", "bash")]),
+            say("Fixed. All tests pass."),
+            say("never asked"),
+        ]));
+        let h = history(vec![user("go")]);
+        collect(claim_options(provider.clone(), &h)).await;
+        assert_eq!(provider.requests().len(), 3);
+        assert_eq!(claim_notes(&h), 0);
+
+        // Nothing changed in this turn: the claim recalls an earlier run.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            use_tools(&[named("c1", "read_file")]),
+            say("That's the fix from before; all tests pass."),
+            say("never asked"),
+        ]));
+        let h = history(vec![user("what did you change?")]);
+        collect(claim_options(provider.clone(), &h)).await;
+        assert_eq!(provider.requests().len(), 2);
+        assert_eq!(claim_notes(&h), 0);
+
+        // The change came after the command: unchecked again.
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            use_tools(&[named("c1", "bash")]),
+            use_tools(&[named("c2", "write_file")]),
+            say("Tests pass."),
+            say("I didn't rerun them after the last edit."),
+        ]));
+        let h = history(vec![user("go")]);
+        collect(claim_options(provider.clone(), &h)).await;
+        assert_eq!(provider.requests().len(), 4);
+        assert_eq!(claim_notes(&h), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_passing_claim_ends_the_run() {
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            use_tools(&[named("c1", "write_file")]),
+            say("All tests pass."),
+            say("Yes, all tests pass."),
+            say("never asked"),
+        ]));
+        let h = history(vec![user("go")]);
+        let events = collect(claim_options(provider.clone(), &h)).await;
+        assert_eq!(provider.requests().len(), 3, "one note per turn");
+        assert_eq!(claim_notes(&h), 1);
+        assert_eq!(end(&events), Some(StopReason::End));
+    }
+
     #[tokio::test]
     async fn a_self_summary_with_no_tool_call_is_continued_up_to_three_times() {
         let summary = "<analysis>\nLet me work through the conversation chronologically.";
@@ -2970,7 +3449,8 @@ mod tests {
         assert_eq!(provider.requests().len(), 2, "one continue per turn: the second announcement stops the run");
         assert_eq!(announced_steps(&events), [true, false]);
         assert_eq!(end(&events), Some(StopReason::End));
-        let notes = snapshot(&h).iter().filter(|t| matches!(t, ChatTurn::User { text } if text == ANNOUNCED_STEP_NOTE)).count();
+        let notes =
+            snapshot(&h).iter().filter(|t| matches!(t, ChatTurn::User { text, .. } if text == ANNOUNCED_STEP_NOTE)).count();
         assert_eq!(notes, 1);
     }
 
@@ -2983,7 +3463,7 @@ mod tests {
         let events = collect(options(provider.clone(), &h, plain())).await;
         assert_eq!(provider.requests().len(), 1, "the question ended the run as before");
         assert_eq!(announced_steps(&events), Vec::<bool>::new());
-        assert!(snapshot(&h).iter().all(|t| !matches!(t, ChatTurn::User { text } if text == ANNOUNCED_STEP_NOTE)));
+        assert!(snapshot(&h).iter().all(|t| !matches!(t, ChatTurn::User { text, .. } if text == ANNOUNCED_STEP_NOTE)));
         assert_eq!(end(&events), Some(StopReason::End));
 
         let provider = Arc::new(ScriptedProvider::new(vec![announced("Done. Both modes work as expected."), say("never asked")]));
@@ -3007,7 +3487,7 @@ mod tests {
             collect(AgentOptions { max_steps: 2, wrap_up_at_limit: true, ..options(provider.clone(), &h, runner) }).await;
         let requests = provider.requests();
         assert_eq!(requests.len(), 3, "the continue used the last step; then only the wrap-up");
-        assert!(matches!(requests[2].0.last(), Some(ChatTurn::User { text }) if text.ends_with(STEP_LIMIT_NOTE)));
+        assert!(matches!(requests[2].0.last(), Some(ChatTurn::User { text, .. }) if text.ends_with(STEP_LIMIT_NOTE)));
         assert!(crate::compact::alternates(&requests[2].0));
         assert_eq!(requests[2].1.tool_choice, ToolChoice::None);
         assert_eq!(announced_steps(&events), [true]);
@@ -3488,6 +3968,41 @@ mod tests {
         });
         collect(options(provider.clone(), &history(vec![user("go")]), FakeRunner { run: with_diff, parallel: |_| false })).await;
         assert!(!format!("{:?}", provider.requests()[1].0).contains("SECRET"));
+    }
+
+    /// #321: a tool's images go after every result of the step, in one user turn of Marv's with the checks' note.
+    #[tokio::test]
+    async fn a_steps_figures_follow_its_results_in_one_user_turn() {
+        let provider = Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts"), call("c2", "b.ts")]), say("Done.")]));
+        let image = marv_core::ImagePart {
+            media_type: "image/png".into(),
+            name: "figure-1.png".into(),
+            sha256: "0".repeat(64),
+            width: 2,
+            height: 2,
+            bytes: 3,
+            data: Arc::from("AAAA"),
+        };
+        let drawn = image.clone();
+        let with_figure: RunFn = Arc::new(move |c, cancel| {
+            let drawn = drawn.clone();
+            Box::pin(async move {
+                let run = fake_tool()(c.clone(), cancel).await?;
+                Ok(ToolRun { images: if c.id == "c1" { vec![drawn] } else { vec![] }, ..run })
+            })
+        });
+        collect(AgentOptions {
+            after_step: after_step(|_| Some("checks: fine".into())),
+            ..options(provider.clone(), &history(vec![user("go")]), FakeRunner { run: with_figure, parallel: |_| false })
+        })
+        .await;
+        let sent = &provider.requests()[1].0;
+        let tail: Vec<&ChatTurn> = sent.iter().rev().take(3).rev().collect();
+        assert!(matches!(tail[0], ChatTurn::Tool { call_id, .. } if call_id == "c1"));
+        assert!(matches!(tail[1], ChatTurn::Tool { call_id, .. } if call_id == "c2"));
+        let ChatTurn::User { text, images } = tail[2] else { panic!("{tail:?}") };
+        assert_eq!(images, &vec![image.clone()]);
+        assert!(text.starts_with(&figures_note(&[image])) && text.ends_with("checks: fine"), "{text}");
     }
 
     // after_step.
@@ -4167,7 +4682,7 @@ mod tests {
             Arc::new(ScriptedProvider::new(vec![repeat("Fix the test scripts now.", 10), say("I'll do something else.")]));
         let events = collect(options(provider.clone(), &history(vec![user("go")]), plain())).await;
         assert_eq!(text_loops(&events), [true]);
-        assert!(matches!(provider.requests()[1].0.last(), Some(ChatTurn::User { text }) if text.contains("stuck repeating")));
+        assert!(matches!(provider.requests()[1].0.last(), Some(ChatTurn::User { text, .. }) if text.contains("stuck repeating")));
         assert_eq!(end(&events), Some(StopReason::End));
     }
 
@@ -4185,7 +4700,7 @@ mod tests {
         assert!(count(&events, |e| matches!(e, LoopEvent::TextDelta(_))) < 40);
         let next = &provider.requests()[1].0;
         assert!(!format!("{next:?}").contains(sentence.trim()));
-        assert!(matches!(next.last(), Some(ChatTurn::User { text }) if text.contains("stuck repeating")));
+        assert!(matches!(next.last(), Some(ChatTurn::User { text, .. }) if text.contains("stuck repeating")));
     }
 
     #[tokio::test]
@@ -4825,7 +5340,7 @@ mod tests {
         // Each call pushed it once: two messages, one user turn (never two in a row), in order.
         assert!(matches!(
             &second[second.len() - 3..],
-            [ChatTurn::Tool { call_id: a, .. }, ChatTurn::Tool { call_id: b, .. }, ChatTurn::User { text }]
+            [ChatTurn::Tool { call_id: a, .. }, ChatTurn::Tool { call_id: b, .. }, ChatTurn::User { text, .. }]
                 if a == "c1" && b == "c2" && text == "also b\n\nalso b"
         ));
         // Appended, not inserted: the second request starts with the first one (prompt cache).
@@ -4972,6 +5487,119 @@ mod tests {
         assert_eq!(requests[2].0, [user("go"), said("Ok."), user("and b")]);
     }
 
+    // #319: background subagents' reports.
+
+    /// A runner whose calls each finish one background subagent with `report` while they run.
+    fn reporting(r: &crate::background::BackgroundReports, report: &'static str) -> FakeRunner {
+        let r = r.clone();
+        let run: RunFn = Arc::new(move |c, cancel| {
+            r.finished(report.to_string());
+            fake_tool()(c, cancel)
+        });
+        FakeRunner { run, parallel: |_| true }
+    }
+
+    #[tokio::test]
+    async fn a_background_report_goes_in_once_at_the_next_step_boundary_after_the_persons_words() {
+        let provider = Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts")]), say("Done."), say("Never.")]));
+        let r = crate::background::BackgroundReports::new();
+        r.started();
+        let q = SendNow::new();
+        let h = history(vec![user("go")]);
+        let mut runner = reporting(&r, "[Marv: agent-1 finished]");
+        let sending_q = q.clone();
+        let inner = runner.run.clone();
+        runner.run = Arc::new(move |c, cancel| {
+            let _ = sending_q.push("also b".into());
+            inner(c, cancel)
+        });
+        let events = collect(AgentOptions {
+            send_now: Some(q.clone()),
+            background: Some(r.clone()),
+            ..options(provider.clone(), &h, runner)
+        })
+        .await;
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2, "delivered once, and nothing more after the plain answer");
+        assert_eq!(requests[1].0.last(), Some(&ChatTurn::user("also b\n\n[Marv: agent-1 finished]")));
+        assert_eq!(
+            count(
+                &events,
+                |e| matches!(e, LoopEvent::Note { kind: NoteKind::BackgroundAgent, text } if text.contains("agent-1"))
+            ),
+            1
+        );
+        assert!(r.is_empty());
+        assert_eq!(end(&events), Some(StopReason::End));
+    }
+
+    #[tokio::test]
+    async fn without_waiting_a_plain_answer_ends_the_run_and_a_later_report_waits_for_the_next_one() {
+        let provider = Arc::new(ScriptedProvider::new(vec![say("Started it."), say("Read it.")]));
+        let r = crate::background::BackgroundReports::new();
+        r.started();
+        let h = history(vec![user("go")]);
+        let events = collect(AgentOptions { background: Some(r.clone()), ..options(provider.clone(), &h, plain()) }).await;
+        assert_eq!(end(&events), Some(StopReason::End));
+        assert_eq!(provider.requests().len(), 1);
+        // It finishes after the turn: the next turn's first request carries it, after the person's new message.
+        r.finished("[Marv: report]".into());
+        h.lock().unwrap().push(user("next"));
+        collect(AgentOptions { background: Some(r.clone()), ..options(provider.clone(), &h, plain()) }).await;
+        assert_eq!(provider.requests()[1].0.last(), Some(&ChatTurn::user("next\n\n[Marv: report]")));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_background_holds_the_run_until_the_report_and_reads_it() {
+        let provider = Arc::new(ScriptedProvider::new(vec![say("Waiting on it."), say("Final, with the report.")]));
+        let r = crate::background::BackgroundReports::new();
+        r.started();
+        let h = history(vec![user("go")]);
+        let finisher = {
+            let r = r.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                r.finished("[Marv: late report]".into());
+            })
+        };
+        let events = collect(AgentOptions {
+            background: Some(r.clone()),
+            wait_for_background: true,
+            ..options(provider.clone(), &h, plain())
+        })
+        .await;
+        finisher.await.unwrap();
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0.last(), Some(&ChatTurn::user("[Marv: late report]")));
+        assert_eq!(end(&events), Some(StopReason::End));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_background_stops_with_a_stop() {
+        let provider = Arc::new(ScriptedProvider::new(vec![say("Waiting on it.")]));
+        let r = crate::background::BackgroundReports::new();
+        r.started();
+        let cancel = CancellationToken::new();
+        let stopper = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                cancel.cancel();
+            })
+        };
+        let events = collect(AgentOptions {
+            background: Some(r.clone()),
+            wait_for_background: true,
+            cancel,
+            ..options(provider.clone(), &history(vec![user("go")]), plain())
+        })
+        .await;
+        stopper.await.unwrap();
+        assert_eq!(end(&events), Some(StopReason::Aborted));
+        assert_eq!(r.running(), 1, "the subagent itself isn't the loop's to stop");
+    }
+
     /// A run with `max_steps` 1 whose only step's call runs while the person sends "and b"; `on_limit` answers.
     async fn at_the_limit(answer: Option<LimitAnswer>) -> (Arc<ScriptedProvider>, SendNow, Vec<LoopEvent>) {
         let provider = Arc::new(ScriptedProvider::new(vec![use_tools(&[call("c1", "a.ts")]), say("Wrapped up.")]));
@@ -4993,7 +5621,7 @@ mod tests {
     #[tokio::test]
     async fn sent_now_waits_at_the_step_limit_goes_in_on_continue_and_comes_back_on_a_stop() {
         let mentions = |p: &ScriptedProvider| {
-            p.requests().iter().any(|(h, _)| h.iter().any(|t| matches!(t, ChatTurn::User { text } if text.contains("and b"))))
+            p.requests().iter().any(|(h, _)| h.iter().any(|t| matches!(t, ChatTurn::User { text, .. } if text.contains("and b"))))
         };
         // "Continue": read by the next request.
         let (provider, q, _) = at_the_limit(Some(LimitAnswer::Continue)).await;
@@ -5085,7 +5713,7 @@ mod tests {
     fn notes_in(turns: &[ChatTurn]) -> usize {
         turns
             .iter()
-            .filter(|t| matches!(t, ChatTurn::User { text } if text.contains("before the time limit stops this run")))
+            .filter(|t| matches!(t, ChatTurn::User { text, .. } if text.contains("before the time limit stops this run")))
             .count()
     }
 
@@ -5145,7 +5773,7 @@ mod tests {
         }
         let deadline = notes(&events, NoteKind::Deadline);
         assert_eq!(deadline.len(), 1);
-        assert!(matches!(snapshot(&h)[0].clone(), ChatTurn::User { text } if text.ends_with(&deadline[0])));
+        assert!(matches!(snapshot(&h)[0].clone(), ChatTurn::User { text, .. } if text.ends_with(&deadline[0])));
         let footers = notes(&events, NoteKind::TimeLeft);
         assert_eq!(footers.len(), 1);
         assert!(tool_texts(&h)[0].ends_with(&footers[0]), "{footers:?}");

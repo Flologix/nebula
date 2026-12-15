@@ -384,9 +384,10 @@ pub fn core_maker(spec: &ChatSpec) -> marv_session::cores::CoreMaker {
                 let api_key = kimi_api_key.clone().filter(|k| !k.is_empty())?;
                 ProviderOption::Kimi { api_key, model: Some(model), base_url: None }
             }
-            // Not set up in the desktop: no key for them here. Qwen's Coding Plan is interactive-only by its terms.
+            // Not set up in the desktop: no key for them here (Anthropic's own key included). Qwen's Coding Plan is interactive-only by its terms.
             // Nor a custom provider or llama.cpp, which the desktop doesn't set up (`marv_session::config::core_config`).
             marv_provider::ProviderKind::DeepSeek
+            | marv_provider::ProviderKind::Anthropic
             | marv_provider::ProviderKind::Qwen
             | marv_provider::ProviderKind::Custom
             | marv_provider::ProviderKind::LlamaCpp => return None,
@@ -557,7 +558,8 @@ pub async fn run_chat(spec: ChatSpec, mut incoming: UnboundedReceiver<ClientMess
                 wake_limit.lock().unwrap_or_else(|e| e.into_inner()).person_typed();
                 let cancel = CancellationToken::new();
                 let before = session.usage().totals;
-                match session.send(text, SendOptions { for_model: None, cancel: Some(cancel.clone()) }) {
+                match session.send(text, SendOptions { for_model: None, cancel: Some(cancel.clone()), ..SendOptions::default() })
+                {
                     Ok(events) => {
                         turn = Some((cancel, tokio::spawn(forward(events, before, session.clone(), out.clone()))));
                     }
@@ -588,7 +590,10 @@ pub async fn run_chat(spec: ChatSpec, mut incoming: UnboundedReceiver<ClientMess
                     let for_model = marv_session::skills::skill_message(&skill.skill, args);
                     let cancel = CancellationToken::new();
                     let before = session.usage().totals;
-                    match session.send(line.trim(), SendOptions { for_model: Some(for_model), cancel: Some(cancel.clone()) }) {
+                    match session.send(
+                        line.trim(),
+                        SendOptions { for_model: Some(for_model), cancel: Some(cancel.clone()), ..SendOptions::default() },
+                    ) {
                         Ok(events) => {
                             turn = Some((cancel, tokio::spawn(forward(events, before, session.clone(), out.clone()))));
                         }
@@ -962,7 +967,7 @@ pub async fn run_person(
 ) -> bool {
     limit.lock().unwrap_or_else(|e| e.into_inner()).person_typed();
     let before = session.usage().totals;
-    match session.send(text, SendOptions { for_model: None, cancel: None }) {
+    match session.send(text, SendOptions { for_model: None, cancel: None, ..SendOptions::default() }) {
         Ok(turn) => {
             forward(turn, before, session.clone(), out.clone()).await;
             true

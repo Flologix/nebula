@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["codemod"]
+# The `codemod` tool (#326, ~8 MB of grammars): `--no-default-features` builds Marv without it.
+codemod = ["marv-tools/codemod"]
+
 [dependencies]
 tokio-util.workspace = true
 marv-core.workspace = true
@@ -37,13 +42,22 @@ serde_norway = "0.9"
 regress = "0.12"
 # `.marv/checks` globs, with Bun.Glob's semantics (`*` stays in its folder, `**` crosses them, `{a,b}`).
 globset = "0.4"
+ignore = "0.4.33"
 # The home folder (`shorten_home`, `home_or_above`, personal skills and agents).
 dirs = "6.0"
 # Background processes (#51): signals to their sandboxes, and the uid for their socket folder. `fs`: opening a
 # project file without blocking (#108).
 nix = { version = "0.31.3", features = ["signal", "user", "fs"] }
+# #324: the webhook and ntfy notification sinks (the version and TLS marv-tools already use).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# Images the person attaches (#175): pure-Rust decoders for PNG, JPEG, WebP and GIF only (no codec in C), with size
+# limits; every image is decoded and re-encoded, which drops its metadata. base64: what the requests carry.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+base64 = "0.22.1"
 
 [dev-dependencies]
+# #329's session test builds the SQLite file the db tool reads (the features marv-tools builds it with).
+rusqlite = { version = "0.37", features = ["bundled", "limits"] }
 tempfile.workspace = true
 socket2.workspace = true
 

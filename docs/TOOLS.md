@@ -21,17 +21,32 @@ approved and how its output is treated. A tool change shows up here as a diff.
 | `read_file` | read | project | workspace | no | no |
 | `glob` | read | project | workspace | no | no |
 | `grep` | read | project | workspace | no | no |
+| `code` | write | project | workspace | no | no |
+| `codemod` | write | project | workspace | yes | no |
 | `web_fetch` | egress | web | outside | no | no |
+| `web_search` | egress | web | outside | no | no |
 | `github` | read | github | outside | no | no |
 | `skill` | read | project | workspace | no | no |
 | `edit_file` | write | project | workspace | yes | no |
 | `write_file` | write | project | workspace | yes | no |
+| `notebook_edit` | write | project | workspace | yes | no |
+| `test` | execute | project | workspace | yes | no |
 | `bash` | execute | project | workspace | yes | no |
+| `python` | execute | project | workspace | yes | no |
 | `process` | execute | project | workspace | yes | no |
+| `browser` | execute | web | outside | no | no |
+| `wait` | execute | project | workspace | no | no |
+| `wake_me` | read | project | workspace | no | no |
 | `memory` | write | marv | authority | no | no |
 | `plan` | read | marv | authority | no | no |
+| `ask_user` | read | user | authority | no | no |
+| `secret_request` | read | marv | authority | no | no |
+| `notify` | read | project | workspace | no | no |
+| `exit_plan` | read | user | authority | no | no |
 | `agent` | execute | subagent | workspace | no | yes |
 | `recall` | read | marv | authority | no | no |
+| `send_to_agent` | execute | subagent | workspace | no | no |
+| `db` | read | database | outside | no | no |
 
 ## Example calls
 
@@ -69,8 +84,13 @@ person approved ("always" on a tainted fetch) runs without asking, in a turn wit
 | `read_file {"path":"src/main.rs"}` | never | never | never | never | never | never | no | project (workspace) | no | - |
 | `glob {"pattern":"**/*.rs"}` | never | never | never | never | never | never | no | project (workspace) | no | - |
 | `grep {"pattern":"fn main"}` | never | never | never | never | never | never | no | project (workspace) | no | - |
+| `code {"action":"references","line":1,"path":"src/main.rs","symbol":"main"}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
+| `code {"action":"rename","line":1,"new_name":"run","path":"src/main.rs","symbol":"main"}` | asks | asks | every time | every time | every time | refused | no | project (workspace) | no | - |
+| `codemod {"action":"search","lang":"rust","pattern":"foo($A, $B)"}` | never | never | never | never | never | never | no | project (workspace) | no | - |
+| `codemod {"action":"rewrite","lang":"rust","pattern":"foo($A, $B)","replacement":"foo($B, $A)"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
 | `web_fetch {"url":"https://example.com/"}` | asks | asks | every time | every time | every time | asks | yes | web (outside) | no | - |
 | `web_fetch {"offset":2000,"url":"https://example.com/"}` | asks | asks | every time | every time | every time | asks | yes | web (outside) | no | - |
+| `web_search {"query":"ripgrep latest release"}` | never | never | every time | every time | every time | never | yes | web (outside) | no | - |
 | `github {"args":["issue","list"]}` | never | never | never | never | never | never | no | github (outside) | no | github |
 | `github {"args":["api","repos/o/r/actions/secrets"]}` | every time | every time | every time | every time | every time | every time | yes | github (outside) | no | github |
 | `github {"args":["issue","comment","1","--body","done"]}` | asks | asks | every time | every time | every time | asks | yes | github (outside) | no | github |
@@ -78,19 +98,43 @@ person approved ("always" on a tainted fetch) runs without asking, in a turn wit
 | `edit_file {"new_string":"b","old_string":"a","path":"src/main.rs"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
 | `write_file {"content":"hi","path":"notes.txt"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
 | `write_file {"content":"true","path":".git/hooks/pre-commit"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
+| `notebook_edit {"cell":2,"path":"analysis.ipynb","source":"df.head()"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
+| `test {}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
+| `test {"failed":true,"network":true}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
 | `bash {"command":"cargo test"}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
 | `bash {"command":"cargo fetch","network":true}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
 | `bash {"command":"git commit -m x","git_write":true}` | asks | asks | every time | every time | every time | asks | no | project (workspace) | no | - |
 | `bash {"command":"ls ~","sandbox":false}` | every time | every time | every time | every time | every time | every time | yes | network (outside) | no | host |
+| `bash {"command":"./deploy.sh \"$MARV_SECRET_FLY_TOKEN\""}` | every time | every time | every time | every time | every time | every time | no | project (workspace) | no | - |
+| `bash {"command":"flyctl deploy --access-token \"$MARV_SECRET_FLY_TOKEN\"","network":true}` | every time | every time | every time | every time | every time | every time | yes | network (outside) | no | - |
+| `python {"code":"df.describe()"}` | asks | asks | every time | every time | every time | refused | no | project (workspace) | no | - |
+| `python {"action":"vars"}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
 | `process {"action":"start","command":"npm run dev"}` | asks | asks | every time | every time | every time | refused | no | project (workspace) | no | process |
 | `process {"action":"start","command":"npm run dev","network":true}` | asks | asks | every time | every time | every time | refused | yes | network (outside) | no | process |
 | `process {"action":"list"}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
+| `browser {"action":"open","url":"https://example.com/docs"}` | asks | asks | every time | every time | every time | refused | yes | web (outside) | no | - |
+| `browser {"action":"snapshot"}` | never | never | never | never | never | refused | no | web (outside) | no | - |
+| `browser {"action":"eval","js":"document.title"}` | every time | every time | every time | every time | every time | refused | no | web (outside) | no | - |
+| `wait {"conditions":[{"port":3000,"type":"port"}]}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
+| `wait {"conditions":[{"cmd":"curl -sf localhost:3000/health","type":"command"}]}` | asks | asks | every time | every time | every time | refused | no | project (workspace) | no | - |
+| `wait {"conditions":[{"type":"http","url":"https://example.com/"}]}` | asks | asks | every time | every time | every time | refused | yes | web (outside) | no | - |
+| `wait {"conditions":[{"pr":12,"type":"github_check"}]}` | never | never | never | never | never | refused | no | github (outside) | no | github |
+| `wake_me {"in":"15m","note":"Check CI on #12; merge if green."}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
 | `memory {"action":"add","scope":"project","text":"Tests run with cargo nextest."}` | asks | asks | every time | every time | every time | refused | no | marv (authority) | yes | - |
 | `memory {"action":"remove","scope":"project","text":"nextest"}` | asks | asks | every time | every time | every time | refused | no | marv (authority) | no | - |
 | `plan {"items":[{"status":"in_progress","text":"Write the test"}]}` | never | never | never | never | never | refused | no | marv (authority) | no | - |
+| `ask_user {"questions":[{"header":"Database","options":[{"description":"the server","label":"Postgres"},{"description":"a file","label":"SQLite"}],"question":"Which database?"}]}` | never | never | never | never | never | refused | no | user (authority) | no | - |
+| `secret_request {"name":"FLY_TOKEN","purpose":"Deploy the app to Fly.io"}` | never | never | never | never | never | refused | no | marv (authority) | no | - |
+| `notify {"level":"done","title":"Tests pass"}` | never | never | never | never | never | refused | no | project (workspace) | no | - |
+| `exit_plan {"plan":"Add a cache.\n\n1. Read src/db.rs\n2. Add src/cache.rs"}` | never | never | never | never | never | refused | no | user (authority) | no | - |
 | `agent {"description":"find the bug","prompt":"Find it."}` | never | never | never | never | never | refused | no | subagent (workspace) | no | - |
 | `agent {"description":"fix the bug","isolation":"worktree","prompt":"Fix it."}` | asks | asks | every time | every time | every time | refused | no | subagent (workspace) | no | - |
+| `agent {"description":"side question","prompt":"Find it.","run_in_background":true,"type":"explore"}` | never | never | never | never | never | refused | no | subagent (workspace) | no | - |
 | `recall {"page":1}` | never | never | never | never | never | refused | no | marv (authority) | no | - |
+| `send_to_agent {"id":"agent-1","message":"And the tests?"}` | never | never | never | never | never | refused | no | subagent (workspace) | no | - |
+| `db {"action":"schema"}` | never | never | never | never | never | refused | no | database (outside) | no | - |
+| `db {"action":"query","sql":"SELECT count(*) FROM users"}` | never | never | never | never | never | refused | no | database (outside) | no | - |
+| `db {"action":"query","sql":"DELETE FROM users WHERE id = 1","write":true}` | every time | every time | every time | every time | every time | refused | no | database (outside) | no | - |
 
 ### With the sandbox off
 
@@ -99,6 +143,10 @@ the network, so its output is outside text. These calls differ:
 
 | Call | Person | Headless | Woken | Radio | Task | Subagent | Network | Source | Persists | Door |
 |---|---|---|---|---|---|---|---|---|---|---|
+| `test {}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
 | `bash {"command":"cargo test"}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
 | `bash {"command":"git commit -m x","git_write":true}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
 | `bash {"command":"ls ~","sandbox":false}` | asks | asks | every time | every time | every time | asks | yes | network (outside) | no | - |
+| `bash {"command":"./deploy.sh \"$MARV_SECRET_FLY_TOKEN\""}` | every time | every time | every time | every time | every time | every time | yes | network (outside) | no | - |
+| `python {"code":"df.describe()"}` | asks | asks | every time | every time | every time | refused | yes | network (outside) | no | - |
+| `python {"action":"vars"}` | never | never | never | never | never | refused | no | network (outside) | no | - |

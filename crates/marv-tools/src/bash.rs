@@ -131,6 +131,9 @@ pub struct RunOptions {
     /// [`PIPE_CHECK`] (#81): on for the bash tool's commands only. Off for diagnostics and the user's checks, whose
     /// `grep -r TODO src | wc -l` or `diff a b | head` must keep the exit code bash gives them.
     pub pipe_check: bool,
+    /// The person's secrets the command names (#328, `crate::secrets::env_for`): set in its own environment only,
+    /// sandboxed or not, never in an argv.
+    pub private_env: marv_sandbox::PrivateEnv,
 }
 
 /// The relay in front of a sandboxed command without network while processes run (Marv #51): their socket folders
@@ -217,8 +220,16 @@ pub async fn run_command(
         env,
         forwards,
         pipe_check,
+        private_env,
     } = options;
     let started = |output: String| CommandResult { output, exit_code: None, timeout: Some(timeout), ..Default::default() };
+    // The host's permit (Flologix/marv-os#6), held until the command ends: a busy machine makes it wait here, before
+    // its timeout starts. A stop while it waits ends it unstarted.
+    let _permit = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return CommandResult { aborted: true, ..started(String::new()) },
+        permit = sandbox.permits.acquire(marv_core::permits::Need::Command) => permit,
+    };
     // stderr into stdout, so the output stays in order; then the check that a pipe didn't hide a failure (#81).
     // A command with `||` handles failures itself (`… | tail -2 || true`): left as it is.
     let check = if pipe_check && !command.contains("||") { PIPE_CHECK } else { "" };
@@ -237,6 +248,7 @@ pub async fn run_command(
             placeholders,
             project_read_only,
             binds: vec![],
+            private_env: private_env.clone(),
         };
         let inner = match relay {
             Some((binds, inner)) => {
@@ -272,13 +284,16 @@ pub async fn run_command(
                 &mut cmd
             }
         };
+        cmd.envs(private_env.0.iter().map(|(k, v)| (k, v)));
         // Its own process group, so killing it also kills everything it started (Windows: the kill ends its tree).
         #[cfg(unix)]
         cmd.process_group(0);
         cmd
     };
+    // bwrap reads the person's secrets from its stdin (`--args 0`, #328), written right after the spawn.
+    let private_input = prepared.as_ref().and_then(|p| p.stdin.clone());
     cmd.current_dir(&root)
-        .stdin(Stdio::null())
+        .stdin(if private_input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         // The command's own stderr goes to stdout (`exec 2>&1`), so only what comes before it lands here: bwrap's
         // own errors, e.g. when it can't set the sandbox up.
@@ -288,6 +303,12 @@ pub async fn run_command(
         Ok(child) => child,
         Err(e) => return started(format!("[couldn't start the command: {}]\n", marv_core::process::bash_start_error(&e))),
     };
+    if let (Some(input), Some(mut stdin)) = (private_input, child.stdin.take()) {
+        use tokio::io::AsyncWriteExt;
+        // Small (a few keys), and bwrap reads it all before anything else: then closed, so it reads to the end.
+        let _ = stdin.write_all(&input.0).await;
+        drop(stdin);
+    }
     let pid = child.id();
     // While true the child is ours and unreaped, so its group's id can't be another's: the sweep (below) stops when it
     // turns false. Declared after the child, so it's cleared before the child is dropped (and reaped by Tokio).
@@ -959,6 +980,10 @@ impl Tool for Bash {
     fn once(&self, input: &BashInput, ctx: &ToolContext) -> bool {
         through_host(input, ctx)
     }
+    /// #328: the secrets its text names (`$MARV_SECRET_<NAME>`): it asks every time, and gets only those.
+    fn secrets_used(&self, input: &BashInput, _ctx: &ToolContext) -> Vec<String> {
+        crate::secrets::referenced(&input.command)
+    }
     /// In the sandbox, without network, and (as run_tool confines it) with .git read-only, a command can only change
     /// the project's own files. With `git_write`, also the repository's history, where git can keep its program parts
     /// read-only ([`git_write_unasked`]). Without the sandbox, nothing limits it; on the host, everything is in reach.
@@ -996,6 +1021,28 @@ impl Tool for Bash {
     }
 
     async fn preview(&self, input: &BashInput, ctx: &ToolContext) -> Result<Preview, ToolError> {
+        // #328: a secret it can't have (a subagent's, or not given yet) fails here, before anyone is asked; one it can is
+        // named on the card.
+        let secrets = crate::secrets::referenced(&input.command);
+        crate::secrets::env_for(&input.command, ctx)?;
+        let uses = (!secrets.is_empty()).then(|| crate::secrets::uses_line(&secrets));
+        let mut preview = self.preview_without_secrets(input, ctx)?;
+        if let Some(uses) = uses {
+            preview.warning = Some(match preview.warning.take() {
+                Some(warning) => format!("{warning} · {uses}"),
+                None => uses,
+            });
+        }
+        Ok(preview)
+    }
+
+    async fn run(&self, input: &BashInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        self.run_command_tool(input, ctx).await
+    }
+}
+
+impl Bash {
+    pub(crate) fn preview_without_secrets(&self, input: &BashInput, ctx: &ToolContext) -> Result<Preview, ToolError> {
         if through_host(input, ctx) {
             // Refused before any ask where no one approves each command: an approver can be told to say yes to an
             // exact scope key (marv -p --approve), so the door is the context's to open, not the approver's.
@@ -1036,8 +1083,7 @@ impl Tool for Bash {
         })
     }
 
-    async fn run(&self, input: &BashInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
-        let network = input.network.unwrap_or(false);
+    async fn run_command_tool(&self, input: &BashInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let timeout = timeout_within_deadline(input.timeout.unwrap_or(DEFAULT_TIMEOUT_S), ctx.deadline);
         if through_host(input, ctx) {
             // Checked again here, so no path to run() skips the door (preview refuses first).
@@ -1051,6 +1097,7 @@ impl Tool for Bash {
                 timeout: Duration::from_secs(timeout),
                 env: Some(marv_sandbox::host_env::host_env_now()),
                 pipe_check: true,
+                private_env: crate::secrets::env_for(&input.command, ctx)?,
                 ..Default::default()
             };
             let mut result = run_command(options, &ctx.sandbox, &ctx.cancel).await;
@@ -1069,163 +1116,7 @@ impl Tool for Bash {
             out.provenance = marv_core::Provenance::Network;
             return Ok(out);
         }
-        // A command that runs without asking sees .git read-only: git runs hooks and config from it outside any
-        // sandbox (the user's next commit, their editor), so a planted hook would escape. Without a .git, it can't
-        // create one either (an empty read-only placeholder sits there), or `git status` in that folder would run its
-        // config.
-        // A git_write command that runs without asking ([`git_write_unasked`]) gets .git writable instead, with what
-        // git runs programs from still read-only (`git_write_guard`), held until the command has ended.
-        let home_project = ctx.sandbox.active() && marv_sandbox::home_project(&ctx.root, &ctx.sandbox.home);
-        let git_write = if ctx.confined
-            && input.git_write.unwrap_or(false)
-            && ctx.sandbox.active()
-            && !home_project
-            && worktree_git_write_allowed(ctx)
-        {
-            wait_for_git_write(&ctx.root, &ctx.cancel).await
-        } else {
-            None
-        };
-        let guard = if ctx.confined && git_write.is_none() { git_guard(&ctx.root) } else { GitGuard::default() };
-        // An approved command (yolo off, git_write, network) in a git worktree: it may change the repository like any
-        // approved command may change a .git inside the project, but it has to see it first. The same check as above
-        // decides whether the worktree's records are trusted. A folder the caller made read-only stays that way: a
-        // worktree subagent's shared .git is read-only even for its approved commands.
-        let kept: Vec<PathBuf> = ctx.read_only.iter().map(|d| real_or_self(d)).collect();
-        let approved_git: Vec<PathBuf> = if ctx.confined {
-            Vec::new()
-        } else {
-            worktree_git(&ctx.root).into_iter().filter(|dir| !kept.iter().any(|ro| is_inside(ro, &real_or_self(dir)))).collect()
-        };
-        let sandboxed = ctx.sandbox.active();
-        // The project is the home folder (or holds it) (`home_project` above): the sandbox shows it read-only
-        // (marv_sandbox::bwrap), so a command can't change .git or create a protected file there, and nothing needs
-        // walking the whole home for.
-        let mut read_only = ctx.read_only.clone();
-        read_only.extend(guard.read_only);
-        // A vendored repository's .git runs its config and hooks when the user works there, like the project's own.
-        if ctx.confined && sandboxed && !home_project {
-            read_only.extend(nested_git_dirs(&ctx.root));
-        }
-        // A chat role's write set (`crate::write_set`): the project read-only, with only its prefixes that exist now
-        // writable on top (a missing one can't be made from bash: write_file makes folders). An approved git_write
-        // can't write .git then either, nor an unasked one (its guard's `.git`): a role with a write set doesn't commit
-        // from bash.
-        let mut writable: Vec<PathBuf> =
-            approved_git.iter().cloned().chain(git_write.as_ref().map(|g| g.writable.clone())).collect();
-        // A role with no edit tool and no `writes:` is `writes: []` in a task turn (`ToolContext::task_read_only`).
-        let task_empty = crate::WriteSet::default();
-        let role_set =
-            ctx.write_set.as_deref().or((ctx.task_read_only && ctx.mode == crate::CallMode::Task).then_some(&task_empty));
-        debug_assert_eq!(role_set.is_some(), has_role_set(ctx));
-        // A command that runs unasked in a wake's turn (`ctx.project_read_only`, `CallMode::sandboxed_unasked_project_read_only`)
-        // sees the whole project read-only, a role's set included: what has to change the project asks first, and then
-        // runs with the set. A task turn never has `ctx.project_read_only`: it runs inside its set (or the project).
-        let project_read_only = match role_set.filter(|_| sandboxed) {
-            Some(set) => {
-                if !ctx.project_read_only {
-                    writable = set.existing(&ctx.root, !home_project);
-                    // The worktree's git folders stay in view, read-only: without them git can't open the repository
-                    // at all ("gitfile does not point to a valid repository"), though they can't be changed here.
-                    read_only.extend(approved_git);
-                }
-                true
-            }
-            None => ctx.project_read_only,
-        };
-        // What's protected now, to find what the command adds (bwrap can only mount what exists).
-        let before = (sandboxed && !home_project).then(|| protected_snapshot(&ctx.root));
-        let options = RunOptions {
-            command: input.command.clone(),
-            root: ctx.root.clone(),
-            sandbox: sandboxed,
-            network,
-            timeout: Duration::from_secs(timeout),
-            read_only,
-            writable,
-            read_only_on_top: git_write.as_ref().map(|g| g.read_only_on_top.clone()).unwrap_or_default(),
-            on_top_then: git_write.as_ref().map(|g| g.on_top_then.clone()).unwrap_or_default(),
-            placeholders: guard
-                .placeholders
-                .iter()
-                .chain(git_write.as_ref().map(|g| &g.placeholders).into_iter().flatten())
-                .cloned()
-                .collect(),
-            project_read_only,
-            env: None,
-            forwards: ctx.forwards.as_ref().map(|f| f.forwards()).unwrap_or_default(),
-            pipe_check: true,
-        };
-        // run_command has removed the sandbox's leftovers (bwrap's placeholder mount points) by the time it returns:
-        // an empty .git mount point left behind would read as created.
-        let mut result = run_command(options, &ctx.sandbox, &ctx.cancel).await;
-        // The stand-ins go, then the lock (the placeholders went with run_command).
-        drop(git_write);
-        if let Some(before) = &before {
-            let mut created = scan_created(&ctx.root, before);
-            // A repository an approved git_write command made (`git init`, a submodule) is the user's to keep.
-            if input.git_write.unwrap_or(false) && !ctx.confined {
-                created.retain(|c| c.rule != ProtectedRule::GitDir);
-            }
-            revert_created(&ctx.root, &mut created);
-            if let Some(note) = created_note(&created) {
-                result.output.push_str(&format!("\n{note}\n"));
-            }
-        }
-        // bubblewrap's read-only mount says "Read-only file system"; Seatbelt has no write rule and says EPERM.
-        let refused = result.output.contains("Read-only file system")
-            || (cfg!(target_os = "macos") && sandboxed && result.output.contains("Operation not permitted"));
-        if ctx.project_read_only && refused {
-            result.output.push_str(&format!("\n{WOKEN_READ_ONLY_NOTE}\n"));
-        }
-        if ctx.confined && GIT_READ_ONLY.is_match(&result.output) {
-            // Where the host door is open, a command on the machine is the way (the user is asked first).
-            let hint = match (input.git_write.unwrap_or(false), ctx.doors.host) {
-                (false, _) => GIT_HINT.to_string(),
-                (true, false) => GIT_SETUP_HINT.to_string(),
-                (true, true) => format!("{GIT_SETUP_HINT} {HOST_LAST_RESORT}"),
-            };
-            result.output.push_str(&format!("\n{hint}\n"));
-        }
-        if sandboxed && let Some(note) = ctx.role_note.as_ref().and_then(|n| n.note(&result.output)) {
-            result.output.push_str(&format!("\n{note}\n"));
-        }
-        let summary = command_summary(&result, timeout);
-        let last_resort = if ctx.doors.host { format!(" {HOST_LAST_RESORT}") } else { String::new() };
-        // A hidden path isn't out of reach where the host door is open: the note ends with the step to it (#268).
-        let next_step = if ctx.doors.host { format!(" {HIDDEN_NEXT_STEP}") } else { String::new() };
-        if sandboxed && touches_hidden_home(&input.command, &ctx.root, &ctx.sandbox.home) {
-            result.output.push_str(&format!("\n{HOME_NOTE}{next_step}\n"));
-        }
-        // Everything a command backgrounds dies with it (Marv #50); with the process door, that's the way instead (#51).
-        if sandboxed && backgrounds_process(&input.command) {
-            let note = if ctx.doors.process { BACKGROUND_NOTE_PROCESS } else { BACKGROUND_NOTE };
-            result.output.push_str(&format!("\n{note}\n"));
-        }
-        if result.held_open {
-            result.output.push_str(&format!("\n{HELD_OPEN_NOTE}\n"));
-        }
-        // Not for a command that isn't there (127) or can't run (126): the network has nothing to do with those.
-        let failed = result.timed_out || (!result.aborted && !matches!(result.exit_code, Some(0 | 126 | 127)));
-        // `|| true` hides a failure like a pipe does (#81): a network command that printed a network error counts.
-        let hidden = !failed && !result.aborted && hidden_network_failure(&input.command, &result.output);
-        if home_project && needs_home_project_note(&input.command, &ctx.sandbox.home, failed) {
-            result.output.push_str(&format!("\n{HOME_PROJECT_NOTE}{next_step}\n"));
-        }
-        if sandboxed && !network && (failed && looks_like_network_failure(&input.command, &result.output) || hidden) {
-            result.output.push_str(&format!("\n{NETWORK_NOTE}{last_resort}\n"));
-            // A retry without network asks for it instead (#81, `repair`).
-            ctx.network_failures.record(&input.command);
-            // A gh failure usually isn't the network, and the missing network isn't the fix: the MCP server is (#27).
-            // gh is a network command, so the note above is already there for it; this adds what to do instead. Where
-            // the session has the github tool (#47), that's the way instead.
-            if runs_gh(&input.command) {
-                let gh = if ctx.doors.github { GH_TOOL_NOTE } else { GH_NOTE };
-                result.output.push_str(&format!("\n{gh}\n"));
-            }
-        }
-        // Unsandboxed, it had the network whatever it asked for.
-        let source = if network || !sandboxed { marv_core::Provenance::Network } else { marv_core::Provenance::Project };
+        let (result, source, summary) = run_in_project(input, ctx, timeout).await?;
         let text = format_output_with(&result, |t| cut_for_call(t, ctx, source));
         // A file the model was shown whole (`cat src/a.js`) counts as read, so its first edit isn't refused and retried.
         crate::shown::record_files_shown(ctx, &input.command, &text);
@@ -1233,6 +1124,192 @@ impl Tool for Bash {
         out.provenance = source;
         Ok(out)
     }
+}
+
+/// A bash call that isn't the host door's, run as the bash tool runs it: in the sandbox (when on), with `.git` guarded,
+/// protected files it created removed, and the notes about the read-only `.git`, the home, background jobs and the
+/// network added to its output. Also the `test` tool's one way to run a command (#325): it builds a [`BashInput`] and
+/// comes here, so a test run is confined and noted exactly like the bash call it stands in for. Returns how the
+/// command ended, where its output came from (the network's when it had it), and the transcript's few words on it
+/// (counted before Marv's notes, which aren't the command's output).
+pub(crate) async fn run_in_project(
+    input: &BashInput,
+    ctx: &ToolContext,
+    timeout: u64,
+) -> Result<(CommandResult, marv_core::Provenance, String), ToolError> {
+    let network = input.network.unwrap_or(false);
+    // A command that runs without asking sees .git read-only: git runs hooks and config from it outside any
+    // sandbox (the user's next commit, their editor), so a planted hook would escape. Without a .git, it can't
+    // create one either (an empty read-only placeholder sits there), or `git status` in that folder would run its
+    // config.
+    // A git_write command that runs without asking ([`git_write_unasked`]) gets .git writable instead, with what
+    // git runs programs from still read-only (`git_write_guard`), held until the command has ended.
+    let home_project = ctx.sandbox.active() && marv_sandbox::home_project(&ctx.root, &ctx.sandbox.home);
+    let git_write = if ctx.confined
+        && input.git_write.unwrap_or(false)
+        && ctx.sandbox.active()
+        && !home_project
+        && worktree_git_write_allowed(ctx)
+    {
+        wait_for_git_write(&ctx.root, &ctx.cancel).await
+    } else {
+        None
+    };
+    let guard = if ctx.confined && git_write.is_none() { git_guard(&ctx.root) } else { GitGuard::default() };
+    // An approved command (yolo off, git_write, network) in a git worktree: it may change the repository like any
+    // approved command may change a .git inside the project, but it has to see it first. The same check as above
+    // decides whether the worktree's records are trusted. A folder the caller made read-only stays that way: a
+    // worktree subagent's shared .git is read-only even for its approved commands.
+    let kept: Vec<PathBuf> = ctx.read_only.iter().map(|d| real_or_self(d)).collect();
+    let approved_git: Vec<PathBuf> = if ctx.confined {
+        Vec::new()
+    } else {
+        worktree_git(&ctx.root).into_iter().filter(|dir| !kept.iter().any(|ro| is_inside(ro, &real_or_self(dir)))).collect()
+    };
+    let sandboxed = ctx.sandbox.active();
+    // The project is the home folder (or holds it) (`home_project` above): the sandbox shows it read-only
+    // (marv_sandbox::bwrap), so a command can't change .git or create a protected file there, and nothing needs
+    // walking the whole home for.
+    let mut read_only = ctx.read_only.clone();
+    read_only.extend(guard.read_only);
+    // A vendored repository's .git runs its config and hooks when the user works there, like the project's own.
+    if ctx.confined && sandboxed && !home_project {
+        read_only.extend(nested_git_dirs(&ctx.root));
+    }
+    // A chat role's write set (`crate::write_set`): the project read-only, with only its prefixes that exist now
+    // writable on top (a missing one can't be made from bash: write_file makes folders). An approved git_write
+    // can't write .git then either, nor an unasked one (its guard's `.git`): a role with a write set doesn't commit
+    // from bash.
+    let mut writable: Vec<PathBuf> = approved_git.iter().cloned().chain(git_write.as_ref().map(|g| g.writable.clone())).collect();
+    // A role with no edit tool and no `writes:` is `writes: []` in a task turn (`ToolContext::task_read_only`).
+    let task_empty = crate::WriteSet::default();
+    let role_set = ctx.write_set.as_deref().or((ctx.task_read_only && ctx.mode == crate::CallMode::Task).then_some(&task_empty));
+    debug_assert_eq!(role_set.is_some(), has_role_set(ctx));
+    // A command that runs unasked in a wake's turn (`ctx.project_read_only`, `CallMode::sandboxed_unasked_project_read_only`)
+    // sees the whole project read-only, a role's set included: what has to change the project asks first, and then
+    // runs with the set. A task turn never has `ctx.project_read_only`: it runs inside its set (or the project).
+    let project_read_only = match role_set.filter(|_| sandboxed) {
+        Some(set) => {
+            if !ctx.project_read_only {
+                writable = set.existing(&ctx.root, !home_project);
+                // The worktree's git folders stay in view, read-only: without them git can't open the repository
+                // at all ("gitfile does not point to a valid repository"), though they can't be changed here.
+                read_only.extend(approved_git);
+            }
+            true
+        }
+        None => ctx.project_read_only,
+    };
+    // What's protected now, to find what the command adds (bwrap can only mount what exists).
+    let before = (sandboxed && !home_project).then(|| protected_snapshot(&ctx.root));
+    // The added folders (#307) are writable like the project: what a command creates there is found the same way.
+    // Read-only where the project is (a role's write set too: `Sandbox::prepare` mounts them as the project).
+    let added_before: Vec<(PathBuf, _)> = if sandboxed && !project_read_only {
+        marv_sandbox::roots::still_there(&ctx.sandbox.added).into_iter().map(|d| (d.clone(), protected_snapshot(&d))).collect()
+    } else {
+        Vec::new()
+    };
+    let options = RunOptions {
+        command: input.command.clone(),
+        root: ctx.root.clone(),
+        sandbox: sandboxed,
+        network,
+        timeout: Duration::from_secs(timeout),
+        read_only,
+        writable,
+        read_only_on_top: git_write.as_ref().map(|g| g.read_only_on_top.clone()).unwrap_or_default(),
+        on_top_then: git_write.as_ref().map(|g| g.on_top_then.clone()).unwrap_or_default(),
+        placeholders: guard
+            .placeholders
+            .iter()
+            .chain(git_write.as_ref().map(|g| &g.placeholders).into_iter().flatten())
+            .cloned()
+            .collect(),
+        project_read_only,
+        env: None,
+        forwards: ctx.forwards.as_ref().map(|f| f.forwards()).unwrap_or_default(),
+        pipe_check: true,
+        private_env: crate::secrets::env_for(&input.command, ctx)?,
+    };
+    // run_command has removed the sandbox's leftovers (bwrap's placeholder mount points) by the time it returns:
+    // an empty .git mount point left behind would read as created.
+    let mut result = run_command(options, &ctx.sandbox, &ctx.cancel).await;
+    // The stand-ins go, then the lock (the placeholders went with run_command).
+    drop(git_write);
+    if let Some(before) = &before {
+        let mut created = scan_created(&ctx.root, before);
+        // A repository an approved git_write command made (`git init`, a submodule) is the user's to keep.
+        if input.git_write.unwrap_or(false) && !ctx.confined {
+            created.retain(|c| c.rule != ProtectedRule::GitDir);
+        }
+        revert_created(&ctx.root, &mut created);
+        if let Some(note) = created_note(&created) {
+            result.output.push_str(&format!("\n{note}\n"));
+        }
+    }
+    // In an added folder even a new repository goes: no approval was ever about that folder's .git.
+    for (dir, before) in &added_before {
+        let mut created = scan_created(dir, before);
+        revert_created(dir, &mut created);
+        if let Some(note) = created_note(&created) {
+            result.output.push_str(&format!("\n{note} (These were in the added folder {}.)\n", dir.display()));
+        }
+    }
+    // bubblewrap's read-only mount says "Read-only file system"; Seatbelt has no write rule and says EPERM.
+    let refused = result.output.contains("Read-only file system")
+        || (cfg!(target_os = "macos") && sandboxed && result.output.contains("Operation not permitted"));
+    if ctx.project_read_only && refused {
+        result.output.push_str(&format!("\n{WOKEN_READ_ONLY_NOTE}\n"));
+    }
+    if ctx.confined && GIT_READ_ONLY.is_match(&result.output) {
+        // Where the host door is open, a command on the machine is the way (the user is asked first).
+        let hint = match (input.git_write.unwrap_or(false), ctx.doors.host) {
+            (false, _) => GIT_HINT.to_string(),
+            (true, false) => GIT_SETUP_HINT.to_string(),
+            (true, true) => format!("{GIT_SETUP_HINT} {HOST_LAST_RESORT}"),
+        };
+        result.output.push_str(&format!("\n{hint}\n"));
+    }
+    if sandboxed && let Some(note) = ctx.role_note.as_ref().and_then(|n| n.note(&result.output)) {
+        result.output.push_str(&format!("\n{note}\n"));
+    }
+    let summary = command_summary(&result, timeout);
+    let last_resort = if ctx.doors.host { format!(" {HOST_LAST_RESORT}") } else { String::new() };
+    // A hidden path isn't out of reach where the host door is open: the note ends with the step to it (#268).
+    let next_step = if ctx.doors.host { format!(" {HIDDEN_NEXT_STEP}") } else { String::new() };
+    if sandboxed && touches_hidden_home(&input.command, &ctx.root, &ctx.sandbox.home) {
+        result.output.push_str(&format!("\n{HOME_NOTE}{next_step}\n"));
+    }
+    // Everything a command backgrounds dies with it (Marv #50); with the process door, that's the way instead (#51).
+    if sandboxed && backgrounds_process(&input.command) {
+        let note = if ctx.doors.process { BACKGROUND_NOTE_PROCESS } else { BACKGROUND_NOTE };
+        result.output.push_str(&format!("\n{note}\n"));
+    }
+    if result.held_open {
+        result.output.push_str(&format!("\n{HELD_OPEN_NOTE}\n"));
+    }
+    // Not for a command that isn't there (127) or can't run (126): the network has nothing to do with those.
+    let failed = result.timed_out || (!result.aborted && !matches!(result.exit_code, Some(0 | 126 | 127)));
+    // `|| true` hides a failure like a pipe does (#81): a network command that printed a network error counts.
+    let hidden = !failed && !result.aborted && hidden_network_failure(&input.command, &result.output);
+    if home_project && needs_home_project_note(&input.command, &ctx.sandbox.home, failed) {
+        result.output.push_str(&format!("\n{HOME_PROJECT_NOTE}{next_step}\n"));
+    }
+    if sandboxed && !network && (failed && looks_like_network_failure(&input.command, &result.output) || hidden) {
+        result.output.push_str(&format!("\n{NETWORK_NOTE}{last_resort}\n"));
+        // A retry without network asks for it instead (#81, `repair`).
+        ctx.network_failures.record(&input.command);
+        // A gh failure usually isn't the network, and the missing network isn't the fix: the MCP server is (#27).
+        // gh is a network command, so the note above is already there for it; this adds what to do instead. Where
+        // the session has the github tool (#47), that's the way instead.
+        if runs_gh(&input.command) {
+            let gh = if ctx.doors.github { GH_TOOL_NOTE } else { GH_NOTE };
+            result.output.push_str(&format!("\n{gh}\n"));
+        }
+    }
+    // Unsandboxed, it had the network whatever it asked for.
+    let source = if network || !sandboxed { marv_core::Provenance::Network } else { marv_core::Provenance::Project };
+    Ok((result, source, summary))
 }
 
 #[cfg(test)]
@@ -1515,6 +1592,57 @@ mod tests {
         let result = run_command(options, &Sandbox::from_env(true), &cancel).await;
         assert!(result.aborted, "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    }
+
+    /// The host's permits (Flologix/marv-os#6) as one semaphore.
+    struct Slots(std::sync::Arc<tokio::sync::Semaphore>);
+    impl marv_core::permits::Permits for Slots {
+        fn acquire(&self, need: marv_core::permits::Need) -> marv_core::permits::PermitFuture {
+            assert_eq!(need, marv_core::permits::Need::Command);
+            let slots = self.0.clone();
+            Box::pin(async move { marv_core::permits::Permit::holding(slots.acquire_owned().await.unwrap()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_waits_for_the_hosts_permit_before_its_timeout_starts_and_holds_it_until_it_ends() {
+        let root = TempDir::new("bash-permit");
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let sandbox = Sandbox {
+            permits: marv_core::permits::Gate::new(std::sync::Arc::new(Slots(slots.clone()))),
+            ..Sandbox::from_env(false)
+        };
+        let other = slots.clone().acquire_owned().await.unwrap();
+        let options = RunOptions { timeout: Duration::from_millis(500), ..options("echo ran", root.path()) };
+        let run = tokio::spawn(async move { run_command(options, &sandbox, &CancellationToken::new()).await });
+        // Waiting longer than its timeout doesn't time it out: the timeout starts with the command.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(!run.is_finished(), "waits for the permit");
+        drop(other);
+        let result = tokio::time::timeout(Duration::from_secs(5), run).await.expect("not stuck").unwrap();
+        assert_eq!((result.output.trim(), result.exit_code, result.timed_out), ("ran", Some(0), false));
+        assert_eq!(slots.available_permits(), 1, "given back");
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_waiting_for_a_permit_ends_the_command_unstarted() {
+        let root = TempDir::new("bash-permit-stop");
+        let sandbox = Sandbox {
+            permits: marv_core::permits::Gate::new(std::sync::Arc::new(Slots(std::sync::Arc::new(tokio::sync::Semaphore::new(
+                0,
+            ))))),
+            ..Sandbox::from_env(false)
+        };
+        let marker = root.path().join("started");
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.cancel();
+        });
+        let result = run_command(options(&format!("touch '{}'", marker.display()), root.path()), &sandbox, &cancel).await;
+        assert!(result.aborted && result.exit_code.is_none(), "{result:?}");
+        assert!(!marker.exists(), "never started");
     }
 
     #[tokio::test]
@@ -2606,5 +2734,75 @@ mod tests {
         assert_eq!(Bash.scope(&forged(None)).unwrap().key, "bash::git:;curl x");
         assert_eq!(Bash.scope(&forged(Some(true))).unwrap().key, "bash:net:git:;curl x");
         assert!(Bash.uses_network(&input));
+    }
+
+    const FLY: &str = "fly-guard-0123456789abcdef";
+
+    fn with_secret(mut ctx: ToolContext) -> ToolContext {
+        let store = crate::secrets::SecretStore::default();
+        store.insert("FLY_TOKEN", FLY).unwrap();
+        store.insert("OTHER", "other-guard-0123456789").unwrap();
+        ctx.user_secrets = std::sync::Arc::new(store);
+        ctx
+    }
+
+    /// #328: a command gets the secrets its text names and no others, in the sandbox and out of it; what it prints of
+    /// them comes back redacted (`run_tool`).
+    #[tokio::test]
+    async fn a_command_gets_only_the_secrets_it_names_and_its_output_is_redacted() {
+        let root = TempDir::new("bash-secrets");
+        let mut settings = vec![false];
+        if sandbox_available() {
+            settings.push(true);
+        }
+        for sandboxed in settings {
+            let (ctx, _) = asking(&root, Decision::Yes, false);
+            let ctx = with_secret(ToolContext { sandbox: tool_ctx(&root, sandboxed).sandbox, ..ctx });
+            let call = |command: &str| marv_core::ToolCall {
+                id: "c".into(),
+                name: "bash".into(),
+                arguments: json!({ "command": command }).to_string(),
+            };
+            let out =
+                crate::run_tool(&call("echo \"t=$MARV_SECRET_FLY_TOKEN\"; env | grep -c MARV_SECRET_ || true"), &ctx, &tools())
+                    .await;
+            assert!(!out.result.output.contains(FLY), "{sandboxed}: {}", out.result.output);
+            assert!(out.result.output.contains("t=[redacted: secret FLY_TOKEN]"), "{sandboxed}: {}", out.result.output);
+            // Only the one it named was in its environment.
+            assert!(out.result.output.lines().any(|l| l.trim() == "1"), "{sandboxed}: {}", out.result.output);
+            let out = crate::run_tool(&call("env | grep -c MARV_SECRET_ || true"), &ctx, &tools()).await;
+            assert!(out.result.output.lines().any(|l| l.trim() == "0"), "{sandboxed}: {}", out.result.output);
+        }
+    }
+
+    /// #328: a command naming a secret asks every time, even in yolo and with approveSandboxed, and the card names the
+    /// secret; one it hasn't got, or a subagent's, is refused before anyone is asked.
+    #[tokio::test]
+    async fn a_command_naming_a_secret_always_asks_and_the_card_says_which() {
+        let root = TempDir::new("bash-secret-asks");
+        let (ctx, answer) = asking(&root, Decision::Yes, false);
+        let ctx = with_secret(ToolContext { yolo: true, approve_sandboxed: true, ..ctx });
+        let call = |command: &str| marv_core::ToolCall {
+            id: "c".into(),
+            name: "bash".into(),
+            arguments: json!({ "command": command }).to_string(),
+        };
+        let out = crate::run_tool(&call("true $MARV_SECRET_FLY_TOKEN"), &ctx, &tools()).await;
+        assert_ne!(out.result.approval, Some(crate::types::Approval::Auto), "{:?}", out.result.approval);
+        let asked = answer.1.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "asked once");
+        assert!(asked[0].once, "no \"always\" for a command that uses a secret");
+        assert!(asked[0].preview.warning.as_deref().unwrap_or("").contains("FLY_TOKEN ($MARV_SECRET_FLY_TOKEN)"));
+        // The same command without the secret runs unasked (approveSandboxed), where the sandbox works.
+        if sandbox_available() {
+            crate::run_tool(&call("true"), &ctx, &tools()).await;
+            assert_eq!(answer.1.lock().unwrap().len(), 1);
+        }
+        let out = crate::run_tool(&call("echo $MARV_SECRET_NOPE"), &ctx, &tools()).await;
+        assert!(out.result.is_error && out.result.output.contains("secret_request first"), "{}", out.result.output);
+        let sub = ToolContext { mode: crate::CallMode::Subagent { unattended: false }, ..ctx.clone() };
+        let out = crate::run_tool(&call("echo $MARV_SECRET_FLY_TOKEN"), &sub, &tools()).await;
+        assert!(out.result.is_error && out.result.output.contains("Only the main agent"), "{}", out.result.output);
+        assert_eq!(answer.1.lock().unwrap().len(), 1, "neither was asked");
     }
 }

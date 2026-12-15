@@ -11,6 +11,8 @@
 //!   documents no model list, and the plan offers a handful of models: the table is the one place to update.
 //! - Kimi Code, DeepSeek and Qwen's Coding Plan: Marv's own tables too ([`KIMI_MODELS`], [`DEEPSEEK_MODELS`],
 //!   [`QWEN_CODING_MODELS`]), for the same reason: a handful of models, and no list Marv can read without a key.
+//! - Anthropic (#276): `GET /v1/models` with the person's key, priced from Marv's table
+//!   ([`crate::anthropic::CLAUDE_MODELS`]); without a key, the table itself.
 //! - `reasoning`: "optional" can be turned off, "mandatory" can't (OpenRouter rejects trying):
 //!   `crate::reasoning_for` depends on this. An Ollama model that lists the `thinking` capability reasons (optional).
 //! - `efforts`: the reasoning levels OpenRouter says the model takes (`reasoning.supported_efforts`), so a request's
@@ -38,6 +40,8 @@ pub struct ModelInfo {
     pub price_out: Option<f64>,
     /// For input served from the provider's cache.
     pub price_cache_read: Option<f64>,
+    /// #276: for input written to the provider's cache (Anthropic bills it above the input price).
+    pub price_cache_write: Option<f64>,
     pub context: Option<u64>,
     /// Runs on this machine (Ollama).
     pub local: bool,
@@ -49,9 +53,9 @@ pub struct ModelInfo {
     pub max_output: Option<u64>,
     /// #159: the name to show (ChatGPT's `display_name`); the id is what's sent.
     pub name: Option<String>,
-    /// marv-rs: reads images (OpenRouter's `architecture.input_modalities` has `image`). `None` = unknown: images
-    /// are sent and the provider decides.
-    pub images: Option<bool>,
+    /// #175: reads images (OpenRouter's `architecture.input_modalities` has `image`, Ollama's capabilities have
+    /// `vision`, every current Claude and ChatGPT model). `None` = unknown: an image is sent, with a note.
+    pub vision: Option<bool>,
 }
 
 /// #159: Z.ai's OpenAI-compatible endpoint for GLM Coding Plan keys. A plan key gets 401 on the general
@@ -138,6 +142,7 @@ pub fn table_for(provider: ProviderKind) -> Option<Vec<ModelInfo>> {
         ProviderKind::OpenRouter
         | ProviderKind::Ollama
         | ProviderKind::ChatGpt
+        | ProviderKind::Anthropic
         | ProviderKind::Custom
         | ProviderKind::LlamaCpp => None,
     }
@@ -161,6 +166,7 @@ pub struct OpenRouterModel {
     pub architecture: Option<OpenRouterArchitecture>,
 }
 
+/// #175: what a model takes in (`["text", "image"]`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OpenRouterArchitecture {
     #[serde(default)]
@@ -200,6 +206,7 @@ pub fn from_openrouter(data: Vec<OpenRouterModel>) -> Vec<ModelInfo> {
                 price_in: per_million(pricing.prompt.as_deref()),
                 price_out: per_million(pricing.completion.as_deref()),
                 price_cache_read: pricing.input_cache_read.as_deref().and_then(|p| per_million(Some(p))),
+                price_cache_write: None,
                 context: m.context_length,
                 local: false,
                 reasoning: m
@@ -215,7 +222,7 @@ pub fn from_openrouter(data: Vec<OpenRouterModel>) -> Vec<ModelInfo> {
                 }),
                 max_output: m.top_provider.and_then(|t| t.max_completion_tokens).filter(|&n| n > 0),
                 name: None,
-                images: m.architecture.and_then(|a| a.input_modalities).map(|list| list.iter().any(|x| x == "image")),
+                vision: m.architecture.and_then(|a| a.input_modalities).map(|kinds| kinds.iter().any(|k| k == "image")),
                 id: m.id,
             }
         })
@@ -257,6 +264,12 @@ pub async fn list_models_with(
         ProviderKind::Zai | ProviderKind::Kimi | ProviderKind::DeepSeek | ProviderKind::Qwen => {
             Ok(table_for(provider).unwrap_or_default())
         }
+        // #276: the models the key can use (`GET /v1/models`, always on Anthropic's own API: the key goes nowhere
+        // else), with Marv's prices; before a key is entered (setup asks for the model first), Marv's own table.
+        ProviderKind::Anthropic => match api_key.filter(|k| !k.trim().is_empty()) {
+            Some(key) => crate::anthropic::list_models(client, crate::anthropic::API_BASE_URL, Some(key), &[]).await,
+            None => Ok(crate::anthropic::known_models()),
+        },
         // #159: the signed-in account's models (`api_key` is the sign-in's access token): the entries listed for
         // display, by slug.
         ProviderKind::ChatGpt => {
@@ -271,8 +284,8 @@ pub async fn list_models_with(
                     name: m.display_name,
                     id: m.slug,
                     tools: Some(true),
-                    // ChatGPT's coding models all read images.
-                    images: Some(true),
+                    // #175: every model a ChatGPT plan lists takes images.
+                    vision: Some(true),
                     ..Default::default()
                 })
                 .collect())
@@ -295,8 +308,9 @@ pub async fn list_models_with(
                         .as_ref()
                         .is_some_and(|c| c.iter().any(|c| c == "thinking"))
                         .then_some(ReasoningSupport::Optional);
-                    let images = capabilities.as_ref().map(|c| c.iter().any(|c| c == "vision"));
-                    ModelInfo { id: name, tools, local: true, reasoning, images, ..Default::default() }
+                    // #175: `vision` in the capabilities; a model whose `/api/show` said nothing stays unknown.
+                    let vision = capabilities.as_ref().map(|c| c.iter().any(|c| c == "vision"));
+                    ModelInfo { id: name, tools, local: true, reasoning, vision, ..Default::default() }
                 }
             });
             Ok(futures::future::join_all(models).await)
@@ -412,7 +426,7 @@ mod tests {
         assert_eq!(models[0].reasoning, Some(ReasoningSupport::Optional));
         assert_eq!((models[1].efforts.clone(), models[1].reasoning), (None, None));
         // marv-rs: which read images.
-        assert_eq!((models[0].images, models[1].images), (Some(true), Some(false)));
+        assert_eq!((models[0].vision, models[1].vision), (Some(true), Some(false)));
     }
 
     #[test]
@@ -442,6 +456,19 @@ mod tests {
         assert_eq!(models[1].price_in, None);
         // #96: the output limit, when the list knows it.
         assert_eq!((models[0].max_output, models[1].max_output), (Some(800), None));
+    }
+
+    /// #175: a model reads images when `architecture.input_modalities` lists `image`; without the field, unknown.
+    #[test]
+    fn openrouter_vision_comes_from_the_input_modalities() {
+        let json = r#"[
+            {"id":"a/see","supported_parameters":["tools"],"architecture":{"input_modalities":["text","image"]}},
+            {"id":"a/text","supported_parameters":["tools"],"architecture":{"input_modalities":["text"]}},
+            {"id":"a/old","supported_parameters":["tools"]}
+        ]"#;
+        let models = from_openrouter(serde_json::from_str(json).unwrap());
+        assert_eq!(models.iter().map(|m| m.vision).collect::<Vec<_>>(), [Some(true), Some(false), None]);
+        assert!(crate::anthropic::known_models().iter().all(|m| m.vision == Some(true)));
     }
 
     #[tokio::test]

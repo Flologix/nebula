@@ -24,7 +24,7 @@ use crate::edit_file::{INTERRUPTED_BEFORE_WRITE, await_before_change, package_js
 use crate::edit_match::{line_ending, with_line_ending};
 use crate::file_lock::with_file_lock;
 use crate::files::{
-    check_write_set, is_directory, project_path, refuse_git, require_regular_file, resolve_in_project, touches_git,
+    check_write_set, is_directory, project_path, refuse_git_in, require_regular_file, resolve_in_project, touches_git,
 };
 use crate::repair::repair_path_field;
 use crate::syntax::{broken_by, syntax_note};
@@ -71,7 +71,7 @@ pub fn plan_text(before: Option<&str>, content: &str, append: bool) -> (String, 
 pub async fn plan(input: &WriteFileInput, ctx: &ToolContext) -> Result<Plan, ToolError> {
     let absolute = resolve_in_project(ctx, &input.path)?;
     if ctx.confined {
-        refuse_git(&ctx.root, &absolute)?;
+        refuse_git_in(ctx, &absolute)?;
     }
     let shown = project_path(&ctx.root, &absolute);
     // A chat role's write set: outside it, nothing is planned (so nothing is asked or written).
@@ -228,10 +228,21 @@ impl Tool for WriteFile {
             Some(problem) => format!("\n\n{}", syntax_note(&planned.shown, &problem, after, planned.before.is_some())),
             None => String::new(),
         };
+        // #187: what the language servers now see that they didn't before.
+        let lsp = crate::lsp::after_edit(
+            ctx,
+            &[crate::lsp::Edited {
+                shown: &planned.shown,
+                absolute: &planned.absolute,
+                before: planned.before.as_deref(),
+                after,
+            }],
+        )
+        .await;
         let mut result = if planned.before.is_none() {
             let n = line_count(after);
             let mut result = ToolOutput::ok(
-                format!("Created {} ({n} lines).{notes}{broken}", planned.shown),
+                format!("Created {} ({n} lines).{notes}{broken}{lsp}", planned.shown),
                 format!("created · {n} line{}", if n == 1 { "" } else { "s" }),
             );
             result.diff = Some(shown_diff(&added_lines(after)));
@@ -241,8 +252,10 @@ impl Tool for WriteFile {
             let nl = if planned.new_line_missing { "; added a newline to its last line first" } else { "" };
             let crlf_note = if planned.crlf { "; kept its CRLF line endings" } else { "" };
             let summary = change_summary(&diff);
-            let mut result =
-                ToolOutput::ok(format!("{what} {} ({summary} lines{nl}{crlf_note}).{notes}{broken}", planned.shown), summary);
+            let mut result = ToolOutput::ok(
+                format!("{what} {} ({summary} lines{nl}{crlf_note}).{notes}{broken}{lsp}", planned.shown),
+                summary,
+            );
             result.diff = Some(shown_diff(&diff.lines));
             result
         };

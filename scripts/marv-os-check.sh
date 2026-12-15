@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Nebula: every check a change must pass, the same locally and in CI (ci.yml).
 #   scripts/marv-os-check.sh           everything
-#   scripts/marv-os-check.sh --quick   fmt, clippy and the Rust tests only (no oracle, no desktop page)
+#   scripts/marv-os-check.sh --quick   fmt, clippy and the Rust tests only (no desktop page)
 # Uses a TMPDIR under /tmp (Unix socket paths have a 107-byte limit) and removes it after.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,7 +31,10 @@ if [ "$after" -gt "$before" ] || [ -n "$leftovers" ]; then
   echo "the tests left temp folders behind ($((after - before)) in /tmp):"; printf '%s\n' "$leftovers"; exit 1
 fi
 if [ "$quick" = 0 ]; then
-  step "oracle"; cargo test -p marv-oracle -- --ignored
+  # The oracle (marv-rs against TypeScript Marv's recordings) isn't run since Marv 0.19: Marv 0.17-0.19 deliberately
+  # differ from TypeScript Marv (new tools, the context report), and Flologix/marv dropped it from its CI too. Run it by
+  # hand: MARV_ORACLE_BIN=target/debug/marv cargo test -p marv-oracle -- --ignored. It's rebuilt against 0.19 as the
+  # baseline where the Marv crates get their one home (Flologix/marv 0.20).
   step "desktop page"; (cd app && npm ci --no-audit --no-fund && npx tsc -b && npm test && npm run build)
 fi
 step "all checks passed"

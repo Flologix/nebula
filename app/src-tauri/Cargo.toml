@@ -16,7 +16,8 @@ tauri-build = { version = "2.7.3", features = [] }
 marv-fs.workspace = true
 marv-sandbox.workspace = true
 marv-web = { path = "../../crates/marv-web" }
-marv-session.workspace = true
+# With the `codemod` tool (#326), which the workspace leaves out by default.
+marv-session = { workspace = true, features = ["codemod"] }
 marv-kernel.workspace = true
 # The registry the chats' mesh_list reads (runtime-kernel 3).
 marv-mesh.workspace = true

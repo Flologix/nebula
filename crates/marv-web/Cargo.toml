@@ -13,7 +13,8 @@ path = "src/main.rs"
 marv-fs.workspace = true
 marv-core.workspace = true
 base64 = "0.22.1"
-marv-session.workspace = true
+# With the `codemod` tool (#326), which the workspace leaves out by default.
+marv-session = { workspace = true, features = ["codemod"] }
 marv-appcontainer.workspace = true
 marv-kernel.workspace = true
 marv-agent.workspace = true

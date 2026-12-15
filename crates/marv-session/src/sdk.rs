@@ -76,6 +76,10 @@ pub struct SessionOptions {
     /// once, at the session's start: a device set is fixed for a boot. Default none.
     pub devices_off: Vec<String>,
     pub approve: Option<Arc<dyn Approver>>,
+    /// Who `ask_user` asks (#305); None: the tool tells the model there's no one to ask.
+    pub ask: Option<Arc<dyn marv_tools::Asker>>,
+    /// The mode it starts in (#303): `Plan` offers only reading tools and `exit_plan`. Default: `Default`.
+    pub mode: crate::session::SessionMode,
     pub max_steps: Option<u32>,
     /// The person's `smallModel` ([`SessionInit::small_model`]). Default none: the chat's model.
     pub small_model: Option<String>,
@@ -95,6 +99,9 @@ pub struct SessionOptions {
     pub compaction: marv_agent::compact::Version,
     /// `compactTailTokens` (#63): v2's verbatim tail; `None`: the default.
     pub compact_tail_tokens: Option<u64>,
+    /// `answerCheckpoint` (#289): see `SessionInit::answer_checkpoint`. Default 0 (off): a library session, like
+    /// `marv -p`, usually runs unattended, where the nudge to answer the user misleads.
+    pub answer_checkpoint: u32,
     /// The formatter the edit tools run after a change (#67). Default on (detect from the project's config).
     pub formatter: FormatterSetting,
     /// Before a turn's first change, snapshot the project (git commits under a hidden ref,
@@ -115,13 +122,19 @@ pub struct SessionOptions {
     /// Whether gh is there and logged in, when the caller already asked (`marv -p` asks before it joins the mesh);
     /// None: asked here, when `github` is set.
     pub github_known: Option<bool>,
-    /// Offer `web_fetch` (`SessionInit::web`). Default true; `marv -p` turns it off when nothing approves the web
+    /// Offer `web_fetch` and `web_search` (`SessionInit::web`). Default true; `marv -p` turns it off when nothing approves the web
     /// scope, since every fetch would be refused there.
     pub web: bool,
     pub yolo: bool,
     pub thinking: bool,
     /// `reasoningEffort` (#143): how hard an OpenRouter reasoning model reasons; `None`: the model's default.
     pub reasoning_effort: Option<marv_provider::ReasoningEffort>,
+    /// The output style to start with (#310, `marv -p --style`, `"style"` in the config); `None`: `default`. Found among
+    /// the built-in styles and, with the sources, the person's and a trusted project's.
+    pub style: Option<String>,
+    /// `imageModel` and `images` (#175): see [`SessionInit::image_model`].
+    pub image_model: Option<String>,
+    pub images: crate::images::ImagesSetting,
     pub persist: Store<SessionStore>,
     pub trajectories: Store<TrajectoryStore>,
     pub transcript: Option<TranscriptFn>,
@@ -143,10 +156,17 @@ pub struct SessionOptions {
     /// Extra writable sandbox folders (#98), e.g. bd's database folder: canonical paths, already checked
     /// (`marv_sandbox::resolve_writable`), bound read-write into every command's sandbox. Default: none.
     pub writable: Vec<PathBuf>,
+    /// Folders added to the session (#307, `marv -p --add-dir`): canonical paths, already checked
+    /// (`marv_sandbox::roots::check_root`); the file tools read and change files there and the sandbox mounts them
+    /// writable. Not saved. Default: none.
+    pub added: Vec<PathBuf>,
     /// Session-start hooks (#108): commands run as each conversation begins, outside the sandbox, their output sent
     /// once at the start of its first message. Pass only commands the user wrote into their own config
     /// (`crate::hooks::session_start_hooks`), never a repository's. Default none.
     pub hooks: Vec<crate::hooks::HookCommand>,
+    /// Lifecycle hooks (#304: preToolUse, postToolUse, userPromptSubmit, stop, …), run outside the sandbox like
+    /// `hooks`, so likewise only from the user's own config (`crate::hooks::event_hooks`). Default none.
+    pub event_hooks: crate::hooks::Hooks,
     /// A one-shot run, like `marv -p`: the process tool tells the model its processes end when the run does (#86).
     /// Default false.
     pub one_shot: bool,
@@ -207,6 +227,12 @@ pub struct SessionOptions {
     /// replace its role's write set. Ignored without a role; one that would widen a role that writes nothing fails
     /// the build. Default none.
     pub role_writes: Option<Vec<String>>,
+    /// Notifications (#324, `SessionInit::notify`): a notifier made from the user's own `"notify"` settings
+    /// (`crate::notify::Notifier::new`). Default none: an SDK session notifies nobody unless given one.
+    pub notify: Option<Arc<crate::notify::Notifier>>,
+    /// Offer `wake_me` (#327), its wake-ups kept in `config_dir`'s `schedules.json` for `marv schedule run-due` to
+    /// carry out. Needs `persist` (a wake-up resumes the saved conversation). Default false.
+    pub wakeups: bool,
 }
 
 /// How an SDK session's notice says a project's instructions get trusted.
@@ -232,6 +258,8 @@ impl SessionBuilder {
                 mcp_skip: Vec::new(),
                 devices_off: Vec::new(),
                 approve: None,
+                ask: None,
+                mode: crate::session::SessionMode::Default,
                 max_steps: None,
                 small_model: None,
                 vision_model: None,
@@ -242,6 +270,7 @@ impl SessionBuilder {
                 compact_tokens: Some(crate::config::DEFAULT_COMPACT_TOKENS),
                 compaction: marv_agent::compact::Version::V1,
                 compact_tail_tokens: None,
+                answer_checkpoint: 0,
                 formatter: FormatterSetting::Auto,
                 checkpoints: true,
                 mcp_tools: McpToolsSetting::Auto,
@@ -253,6 +282,9 @@ impl SessionBuilder {
                 yolo: true,
                 thinking: false,
                 reasoning_effort: None,
+                style: None,
+                image_model: None,
+                images: crate::images::ImagesSetting::Auto,
                 persist: Store::Off,
                 trajectories: Store::Off,
                 transcript: None,
@@ -264,7 +296,9 @@ impl SessionBuilder {
                 processes: true,
                 pre_approved: Vec::new(),
                 writable: Vec::new(),
+                added: Vec::new(),
                 hooks: Vec::new(),
+                event_hooks: crate::hooks::Hooks::default(),
                 one_shot: false,
                 herdr: None,
                 tainted_at_start: false,
@@ -286,6 +320,8 @@ impl SessionBuilder {
                 team_writes: Vec::new(),
                 team_peers: Vec::new(),
                 role_writes: None,
+                notify: None,
+                wakeups: false,
             },
         }
     }
@@ -329,6 +365,11 @@ impl SessionBuilder {
     /// Extra writable sandbox folders (#98), already checked (`marv_sandbox::resolve_writable`).
     pub fn writable(mut self, folders: Vec<PathBuf>) -> Self {
         self.options.writable = folders;
+        self
+    }
+    /// Folders added to the session (#307), already checked (`marv_sandbox::roots::check_root`).
+    pub fn added(mut self, folders: Vec<PathBuf>) -> Self {
+        self.options.added = folders;
         self
     }
     pub fn one_shot(mut self, on: bool) -> Self {
@@ -485,6 +526,10 @@ pub async fn create_session(options: SessionOptions) -> Result<MarvSession, Sess
         team.describe_members(&loaded.roles, &options.team_writes);
         team.peers = options.team_peers.clone();
     }
+    init.styles = loaded.styles;
+    init.style = options.style;
+    init.image_model = options.image_model;
+    init.images = options.images;
     init.memory = loaded.memory;
     init.mcp = mcp;
     init.owns_mcp = true;
@@ -497,7 +542,18 @@ pub async fn create_session(options: SessionOptions) -> Result<MarvSession, Sess
     let file = crate::config::read_file_config(&config_dir);
     init.secrets = crate::config::configured_secrets(file.as_ref(), &env, None);
     init.secrets.extend(given_key);
+    // The person's secrets (#328): the user config's "secrets" and Marv's MARV_SECRET_* variables; `marv -p` gets no
+    // others (its asker can't give one).
+    init.user_secrets = crate::config::user_secrets(file.as_ref(), &env);
+    // Where web_search goes (#302), from the same file and environment; its keys are among the secrets above.
+    init.web_search = Arc::new(crate::config::web_search_settings(file.as_ref(), &env));
+    init.databases = crate::config::databases(file.as_ref());
     init.approve = options.approve;
+    init.ask = options.ask;
+    init.notify = options.notify;
+    init.wakeups = options.wakeups.then(|| crate::schedule::ScheduleStore::new(&config_dir));
+    init.wakeups_timer = options.wakeups;
+    init.mode = options.mode;
     init.mesh = options.mesh;
     init.wire_approver = options.wire_approver;
     init.max_steps = options.max_steps;
@@ -508,6 +564,7 @@ pub async fn create_session(options: SessionOptions) -> Result<MarvSession, Sess
     init.checks = options.checks;
     init.compact_tokens = options.compact_tokens;
     (init.compaction, init.compact_tail_tokens) = (options.compaction, options.compact_tail_tokens);
+    init.answer_checkpoint = options.answer_checkpoint;
     init.formatter = options.formatter;
     init.checkpoints = options.checkpoints;
     init.checkpoints_dir = Some(config_dir.join("checkpoints").join(project_key(&root)));
@@ -529,7 +586,9 @@ pub async fn create_session(options: SessionOptions) -> Result<MarvSession, Sess
     init.processes = options.processes && !off("process");
     init.pre_approved = options.pre_approved;
     init.writable = options.writable;
+    init.added = options.added;
     init.hooks = options.hooks;
+    init.event_hooks = Arc::new(options.event_hooks);
     init.one_shot = options.one_shot;
     init.herdr = options.herdr.filter(|_| !off("herdr"));
     init.tainted_at_start = options.tainted_at_start;

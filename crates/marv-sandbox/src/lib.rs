@@ -21,6 +21,7 @@
 //! - [`fs`]: the file system as the sandbox checks it ([`FsProbe`]), injectable for tests.
 //! - [`git_guard`]: `.git` read-only or a placeholder for commands that run without asking; worktree records.
 //! - [`notes`]: the `Marv:` notes bash appends (stand-in home, missing network, gh, read-only .git).
+//! - [`roots`]: the session's added folders (#307, `--add-dir`): which folders may be added, what stays read-only in them.
 //! - [`runtime`]: Marv's runtime folder (mesh and process sockets): one rule per platform, `MARV_RUNTIME_DIR`.
 //! - [`taint`]: once web/MCP/mesh/image text is in the context, egress always asks.
 
@@ -36,6 +37,7 @@ pub mod notes;
 pub mod paths;
 pub mod plan;
 pub mod protected;
+pub mod roots;
 pub mod runtime;
 pub mod seatbelt;
 pub mod seatbelt_backend;
@@ -50,7 +52,9 @@ mod test_fs;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use backend::{Prepared, SandboxBackend, SandboxCommand, backend, kill_group, still_running, wait_exited};
+pub use backend::{
+    Prepared, PrivateEnv, PrivateInput, SandboxBackend, SandboxCommand, backend, kill_group, still_running, wait_exited,
+};
 pub use bwrap::{Bwrap, MESH_SOCKET, SandboxOptions, sandbox_args, sandbox_available};
 pub use fs::{EntryKind, FileKind, FsProbe, RealFs};
 pub use home::home_project;
@@ -166,6 +170,10 @@ pub struct Sandbox {
     /// checked (`writable::resolve`) and canonical. None of the refusal happens here — a path in this list was
     /// accepted at startup.
     pub writable: Vec<PathBuf>,
+    /// The session's added folders (#307, `--add-dir`, `/add-dir`): canonical, checked by `roots::check_root` when
+    /// they were added. Writable for every command like the project (read-only when the project is), with their
+    /// `.git` and protected paths read-only on top (`roots::added_mounts`).
+    pub added: Vec<PathBuf>,
     /// Marv's config folder (`$MARV_CONFIG_DIR` from the real environment, else `~/.marv`): hidden in every sandbox,
     /// wherever it is (`SandboxOptions::config_dir`).
     pub config_dir: Option<PathBuf>,
@@ -177,6 +185,9 @@ pub struct Sandbox {
     /// a command still can't start without the backend.
     #[doc(hidden)]
     pub assume_backend: bool,
+    /// Where each command asks for its permit before it starts (`marv_core::permits`, Flologix/marv-os#6). Default: no
+    /// host policy, every command starts at once.
+    pub permits: marv_core::permits::Gate,
 }
 
 /// One command's mounts beyond the session's: see [`SandboxOptions`] for what each means.
@@ -192,6 +203,9 @@ pub struct CommandMounts {
     pub project_read_only: bool,
     /// Mounts of their own (the process door's relay, Marv #51).
     pub binds: Vec<Bind>,
+    /// The person's secrets this command uses (#328), set only in its own environment, never in an argv
+    /// ([`SandboxBackend::add_private_env`]).
+    pub private_env: PrivateEnv,
 }
 
 impl Sandbox {
@@ -208,9 +222,11 @@ impl Sandbox {
             mesh_socket: None,
             hidden: runtime_paths(&runtime_env()),
             writable: Vec::new(),
+            added: Vec::new(),
             config_dir: Some(config_dir(std::env::var_os("MARV_CONFIG_DIR"), std::env::current_dir().ok().as_deref(), &home)),
             scratch: None,
             assume_backend: false,
+            permits: Default::default(),
         }
     }
 
@@ -229,29 +245,41 @@ impl Sandbox {
     /// that exist are read-only (`protected::protected_mounts`).
     pub fn prepare(&self, root: &Path, mounts: &CommandMounts, inner: &[OsString]) -> Result<Prepared, SandboxError> {
         let backend = self.backend();
-        Ok(Prepared::new(backend.command(&self.plan(root, mounts), inner, &RealFs)?, backend))
+        let mut command = backend.command(&self.plan(root, mounts), inner, &RealFs)?;
+        if !mounts.private_env.0.is_empty() {
+            backend.add_private_env(&mut command, &mounts.private_env);
+        }
+        Ok(Prepared::new(command, backend))
     }
 
     /// The [`Plan`] for one command in the project: the session's sandbox merged with the command's own mounts, plus
     /// the protected paths that exist (`protected::protected_mounts`).
     pub fn plan(&self, root: &Path, mounts: &CommandMounts) -> Plan {
         let (home, other_home) = self.homes_for(root);
+        // The added folders (#307) go where the project goes: writable, or read-only for a command that may change
+        // nothing in the project (a woken turn's, Marv's own checks). One no longer where it was is left out.
+        let added = roots::still_there(&self.added);
+        let (added_writable, added_read_only) = if mounts.project_read_only { (Vec::new(), added) } else { (added, Vec::new()) };
+        let mut read_only_on_top = mounts.read_only_on_top.clone();
+        read_only_on_top.extend(added_writable.iter().flat_map(|dir| roots::added_mounts(dir)));
         Plan {
             root: root.to_path_buf(),
             other_home,
             network: mounts.network,
             path: self.path.clone(),
             lang: self.lang.clone(),
-            read_only: mounts.read_only.clone(),
-            // The session's extra writable folders (#98) with this command's own on top.
+            read_only: mounts.read_only.iter().chain(&added_read_only).cloned().collect(),
+            // The session's extra writable folders (#98) and added folders (#307), with this command's own on top.
             writable: self
                 .writable
                 .iter()
+                .chain(&added_writable)
                 .chain(mounts.writable.iter())
                 .filter(|d| !mounts.read_only.contains(d))
                 .cloned()
                 .collect(),
-            read_only_on_top: mounts.read_only_on_top.clone(),
+            added: added_writable,
+            read_only_on_top,
             on_top_then: mounts.on_top_then.clone(),
             placeholders: mounts.placeholders.clone(),
             project_read_only: mounts.project_read_only,

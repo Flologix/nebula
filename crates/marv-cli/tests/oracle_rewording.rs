@@ -53,4 +53,47 @@ fn the_oracles_reworded_text_matches_what_marv_rs_sends() {
     assert_eq!(marv_oracle::runner::MARV_RS_BLOCKS, [marv_session::prompt::ACCESS_HEADING]);
     let bash = system_prompt(&PromptInput { tools: vec!["read_file".into(), "bash".into()], ..Default::default() });
     assert!(bash.contains(&format!("\n\n{}\n", marv_session::prompt::ACCESS_HEADING)), "{bash}");
+    // #305: `ask_user`, named between plan and agent (the built-in order); #323/#324: `wait` and `notify` taken out
+    // before it (the pairs just before the last).
+    // #329: `db` is offered only where a connection is configured (none in the oracle's scenarios).
+    let names: Vec<String> =
+        marv_tools::tool_specs_for(true, true, true).into_iter().map(|s| s.name).filter(|n| n != "db").collect();
+    let asks = system_prompt(&PromptInput { tools: names, ..Default::default() });
+    // #325: `test`, named just before bash (the built-in order), before #319's pairs.
+    let (test_listed, _) = MARV_RS_TEXT[9];
+    assert!(test_listed == ", test, bash," && asks.contains(test_listed), "{asks}");
+    // #321: `python`, named after bash.
+    let (python_listed, _) = MARV_RS_TEXT[10];
+    assert!(python_listed == ", bash, python," && asks.contains(python_listed), "{asks}");
+    // #314: notebook_edit, named after write_file.
+    let notebook = MARV_RS_TEXT.iter().find(|(ours, _)| *ours == ", notebook_edit,").expect("notebook_edit's pair");
+    assert!(asks.contains(", write_file, notebook_edit, test, bash,") && asks.contains(notebook.0), "{asks}");
+    let (wait_listed, _) = MARV_RS_TEXT[MARV_RS_TEXT.len() - 3];
+    let (notify_listed, _) = MARV_RS_TEXT[MARV_RS_TEXT.len() - 2];
+    assert!(asks.contains(", process, browser, wait, wake_me, memory,") && asks.contains(wait_listed), "{asks}");
+    // #327: wake_me after wait, taken out by its own pair (before send_to_agent's).
+    let (wake_listed, _) = MARV_RS_TEXT[MARV_RS_TEXT.len() - 7];
+    assert!(asks.contains(wake_listed), "{asks}");
+    // #320: `browser`, named after process.
+    let (browser_listed, _) = MARV_RS_TEXT[11];
+    assert_eq!(browser_listed, ", browser,");
+    assert!(asks.contains(browser_listed), "{asks}");
+    assert!(asks.contains(", secret_request, notify, agent,") && asks.contains(notify_listed), "{asks}");
+    let mut unworded = asks.clone();
+    for (ours, marvs) in &MARV_RS_TEXT[MARV_RS_TEXT.len() - 3..MARV_RS_TEXT.len() - 1] {
+        unworded = unworded.replace(ours, marvs);
+    }
+    let asks = unworded;
+    let (ask_listed, _) = MARV_RS_TEXT[MARV_RS_TEXT.len() - 1];
+    assert!(asks.contains(ask_listed), "the last MARV_RS_TEXT isn't how the prompt names ask_user:\n{asks}");
+    // #319: send_to_agent named last, and the delegation cues in the Agents section and the agent tool's description.
+    let n = MARV_RS_TEXT.len();
+    // Before #323/#324's and #305's pairs at the end.
+    let (send_listed, _) = MARV_RS_TEXT[n - 6];
+    assert!(asks.contains(send_listed), "MARV_RS_TEXT[n - 6] isn't how the prompt names send_to_agent last:\n{asks}");
+    let (cues, nothing) = MARV_RS_TEXT[n - 5];
+    assert!(cues == marv_session::prompt::AGENTS_DIVERGENCE && nothing.is_empty() && agents.contains(cues));
+    let (sentence, nothing) = MARV_RS_TEXT[n - 4];
+    assert!(sentence == marv_tools::agent::DIVERGENCE_SENTENCE && nothing.is_empty());
+    assert!(marv_tools::agent::AGENT_DESCRIPTION.contains(sentence));
 }

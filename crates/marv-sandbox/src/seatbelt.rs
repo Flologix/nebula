@@ -491,6 +491,11 @@ fn build_profile(plan: &Plan, run: &Invocation, fs: &dyn FsProbe, allow_links: b
         if fs.entry_kind(&skills) == Some(EntryKind::Dir) {
             b.paths(read, &["subpath"], "SKILLS", &skills, None);
         }
+        // Installed plugins (#313), read-only like skills, so a plugin skill's scripts can run.
+        let plugins = config.join("plugins");
+        if fs.entry_kind(&plugins) == Some(EntryKind::Dir) {
+            b.paths(read, &["subpath"], "PLUGINS", &plugins, None);
+        }
     }
     for (i, dir) in runtime.iter().enumerate() {
         b.paths("deny file-read*", &["subpath"], &format!("RUNTIME_{i}"), dir, None);
@@ -611,6 +616,14 @@ fn build_profile(plan: &Plan, run: &Invocation, fs: &dyn FsProbe, allow_links: b
             let p = b.param(format!("ANCESTOR_{i}"), dir);
             b.line(&format!("(deny file-write-unlink (literal {p}))"));
         }
+    }
+    // The added folders (#307), second project roots: no protected name and no `.git` at any depth can be created or
+    // changed there, approved command or not (bwrap mounts the ones that exist read-only; nothing can mount here).
+    for (i, dir) in plan.added.iter().enumerate() {
+        let prefix = regex_prefix(&canon(dir), &format!("added folder {i}"))?;
+        let names: Vec<String> = PROTECTED_NAMES.iter().map(|n| any_case(n)).collect();
+        b.line(&name_rule("file-write*", &prefix, &names.join("|"), true));
+        b.line(&name_rule("file-write*", &prefix, &any_case(".git"), false));
     }
     // No hard link to anything denied above, even inside the project or the private TMPDIR: Library, the masks,
     // Marv's folders, credentials, protected paths, read-only extras (see HARD_LINK_OP).
@@ -938,6 +951,9 @@ mod tests {
         assert!(at(t, "(allow file-read* file-map-executable (subpath (param \"SKILLS\")))") > config_read);
         assert!(at(t, "(deny file-write* (subpath (param \"CONFIG\")))") > at(t, "; 7."));
         assert!(!rules(t, "SKILLS").iter().any(|l| l.contains("file-write")), "skills read-only");
+        // #313: installed plugins the same way, read-only.
+        assert!(at(t, "(allow file-read* file-map-executable (subpath (param \"PLUGINS\")))") > config_read);
+        assert!(!rules(t, "PLUGINS").iter().any(|l| l.contains("file-write")), "plugins read-only");
         // A config folder holding the project isn't hidden (it would hide the project).
         let holding = Plan { config_dir: Some("/Users/me".into()), ..base() };
         assert!(build(&holding, &fs).param("CONFIG").is_none());
@@ -1525,7 +1541,7 @@ mod tests {
     }
 
     /// For every credential, home mask, runtime and config deny, no later allow of the same operation names a path
-    /// equal to it, inside it or around it (`SKILLS` after the config's read deny is the one intended exception).
+    /// equal to it, inside it or around it (`SKILLS` and `PLUGINS` after the config's read deny are the intended exceptions).
     #[test]
     fn no_allow_reopens_a_hidden_path() {
         let mut fs = mac_fs(|p| p.contains("marv") || p.starts_with("/srv"));
@@ -1602,9 +1618,9 @@ mod tests {
                                 continue;
                             }
                             for other in keys_in(later) {
-                                // Intended: skills shown again inside the config; the private TMPDIR inside the user's.
-                                // And the folders above what's shown, by their own metadata only.
-                                if (key == "CONFIG" && other == "SKILLS" && op == "file-read")
+                                // Intended: skills and plugins (#313) shown again inside the config; the private
+                                // TMPDIR inside the user's. And the folders above what's shown, by their own metadata.
+                                if (key == "CONFIG" && (other == "SKILLS" || other == "PLUGINS") && op == "file-read")
                                     || (key == "USER_TEMP" && other == "TMP")
                                     || (other.starts_with("PARENT_") && later.starts_with("(allow file-read-metadata (literal"))
                                 {
@@ -1666,6 +1682,7 @@ mod tests {
             writable: vec!["/srv/rw".into()],
             read_only_on_top: vec!["/srv/rw/config".into()],
             on_top_then: vec![("/srv/rw/config/inner".into(), true)],
+            added: vec!["/srv/rw".into()],
             placeholders: vec!["/Users/me/proj/.git".into()],
             project_read_only: false,
             protected: vec!["/Users/me/proj/.envrc".into()],
@@ -1688,6 +1705,7 @@ mod tests {
             writable,
             read_only_on_top,
             on_top_then,
+            added, // among `writable` (bwrap binds it there); Seatbelt adds its protected-name rules
             placeholders,
             project_read_only,
             protected,
@@ -1727,6 +1745,7 @@ mod tests {
             assert!(bwrap.contains(&*value.to_string_lossy()), "bwrap renders {}", value.display());
         }
         assert!(!network && bwrap.contains("--unshare-net") && !p.text.contains("remote ip"));
+        assert!(added == writable && p.text.contains("(regex #\"^/srv/rw/(.*/)?("), "{}", p.text);
         assert!(!project_read_only && p.text.contains("(allow file-write* (subpath (param \"PROJECT\")))"));
     }
 }

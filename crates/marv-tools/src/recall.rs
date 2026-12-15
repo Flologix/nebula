@@ -190,7 +190,7 @@ fn role(turn: &ChatTurn) -> String {
 /// A turn's text as recall shows it: an assistant turn's calls with their arguments.
 fn turn_text(turn: &ChatTurn) -> String {
     match turn {
-        ChatTurn::User { text } | ChatTurn::Tool { text, .. } => text.clone(),
+        ChatTurn::User { text, .. } | ChatTurn::Tool { text, .. } => text.clone(),
         ChatTurn::Images { images } => marv_core::image::as_text(images),
         ChatTurn::Assistant { text, tool_calls, .. } => {
             let mut out = text.clone();
@@ -266,7 +266,7 @@ mod tests {
         let dir = TempDir::new("recall-big");
         let swap = dir.path().join("s.swap");
         let big = format!("START{}END", "x".repeat(3 * MAX_RECALL_CHARS));
-        let turns = vec![PagedTurn { index: 0, provenance: Provenance::User, turn: ChatTurn::User { text: big } }];
+        let turns = vec![PagedTurn { index: 0, provenance: Provenance::User, turn: ChatTurn::user(big) }];
         write_page(&swap, &page_entry(1, &turns, "auto", Default::default()), &turns).await.unwrap();
         let mut ctx = ToolContext::new(dir.path());
         ctx.swap = Some(swap);

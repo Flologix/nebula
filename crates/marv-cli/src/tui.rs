@@ -144,6 +144,8 @@ pub fn approval_request(request: &marv_tools::ApprovalRequest) -> view::Approval
     };
     view::ApprovalRequest {
         reason: request.reason,
+        questions: None,
+        secret: None,
         tool: request.tool.clone(),
         label: request.label.clone(),
         preview: view::Preview {
@@ -195,6 +197,85 @@ fn message(role: Role, text: impl Into<String>) -> view::Message {
     view::Message { id: 0, role, text: text.into(), is_error: false, markdown: false, notice: None, tool: None }
 }
 
+/// #175: a path the person typed or pasted, as a file: `~/` expanded, a `file://` address or quotes taken off, `\ `
+/// unescaped (what a terminal types for a dragged-in file), relative to the project.
+fn resolve_typed_path(text: &str, root: &Path) -> PathBuf {
+    let mut path = text.trim().to_string();
+    for quote in ['\'', '"'] {
+        if path.len() >= 2 && path.starts_with(quote) && path.ends_with(quote) {
+            path = path[1..path.len() - 1].to_string();
+        }
+    }
+    if let Some(rest) = path.strip_prefix("file://") {
+        path = percent_decode(rest);
+    }
+    let path = path.replace("\\ ", " ");
+    match path.strip_prefix("~/") {
+        Some(rest) => marv_session::paths::home_dir().join(rest),
+        None => root.join(path),
+    }
+}
+
+/// `%20` and the like in a `file://` address.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%').then(|| text.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// #175: the image files a message names by path (a word ending in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` that is
+/// a file), each once. A path with spaces counts when quoted or `\ `-escaped. Only a path written as one (absolute,
+/// `~/`, `./` or `../`): "optimize assets/logo.png" is about the file, and attaching it would taint a coding session.
+fn typed_image_paths(text: &str, root: &Path) -> Vec<PathBuf> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quote) {
+            ('\\', None) if chars.peek() == Some(&' ') => {
+                word.push(' ');
+                chars.next();
+            }
+            ('\'' | '"' | '`', None) if word.is_empty() => quote = Some(c),
+            (c, Some(q)) if c == q => {
+                quote = None;
+                words.push(std::mem::take(&mut word));
+            }
+            (c, None) if c.is_whitespace() => words.push(std::mem::take(&mut word)),
+            (c, _) => word.push(c),
+        }
+    }
+    words.push(word);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for word in words {
+        let word = word.trim_end_matches([',', '.', ';', ':', ')', '?', '!']);
+        let written_as_path = ["/", "~/", "./", "../"].iter().any(|p| word.starts_with(p));
+        if !written_as_path || !marv_session::images::has_image_extension(word) {
+            continue;
+        }
+        let path = resolve_typed_path(word, root);
+        if path.is_file() && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
 fn system(text: impl Into<String>, is_error: bool) -> UiEvent {
     UiEvent::Message(view::Message { is_error, ..message(Role::System, text) })
 }
@@ -233,6 +314,23 @@ pub fn tool_status(run: &marv_agent::ToolRun) -> view::ToolStatus {
 fn plan_of(run: &marv_agent::ToolRun) -> Option<Vec<view::PlanItem>> {
     let display = run.display.as_ref()?.downcast_ref::<marv_session::ToolDisplay>()?;
     display.plan.as_deref().map(view_plan)
+}
+
+/// Said when `/rewind` comes during a turn (#308).
+const REWIND_WORKING: &str = "Marv is working: stop the current turn (Esc) before going back to an earlier message.";
+
+/// A rewind point, for the picker (#308).
+fn view_rewind_point(point: marv_session::RewindChoice) -> view::RewindPoint {
+    view::RewindPoint {
+        turn: point.turn,
+        at_ms: point.at_ms,
+        text: point.text,
+        files: match point.files {
+            marv_session::RewindFiles::Restore { turns } => view::RewindFiles::Restore(turns.len()),
+            marv_session::RewindFiles::Unchanged => view::RewindFiles::Unchanged,
+            marv_session::RewindFiles::Missing(why) => view::RewindFiles::Missing(why),
+        },
+    }
 }
 
 fn view_plan(items: &[marv_tools::PlanItem]) -> Vec<view::PlanItem> {
@@ -274,6 +372,14 @@ pub fn map_loop(event: &LoopEvent, totals: &dyn Fn() -> view::Totals) -> Option<
         L::Discarded { .. } => return None,
         // Marv #63: the session's compaction notice that follows says what was done about it.
         L::Overflow { .. } => return None,
+        // #319: a background subagent's report went in: one line says so (its first line, Marv's own, names it).
+        L::Note { kind: marv_agent::agent::NoteKind::BackgroundAgent, text } => {
+            let first = text.lines().next().unwrap_or("").trim_start_matches("[Marv: ").trim_end_matches(']');
+            let first = first.strip_suffix(" Its report:").unwrap_or(first);
+            let shown =
+                first.strip_prefix("background subagent ").map_or_else(|| first.to_string(), |rest| format!("Subagent {rest}"));
+            system(format!("✻ {} Its report went to Marv.", printable(&shown)), false)
+        }
         // marv-rs: Marv's notes to the model are for the logs (stream-json, the trajectory); the TUI shows what follows.
         L::Note { .. } => return None,
         L::TextDelta(text) => UiEvent::TextDelta(text.clone()),
@@ -340,6 +446,7 @@ pub fn tainted_text(source: marv_core::Provenance) -> String {
         marv_core::Provenance::Herdr => "what another Herdr pane shows",
         marv_core::Provenance::Github => "text from GitHub",
         marv_core::Provenance::Network => "a networked command's output",
+        marv_core::Provenance::Database => "rows read from a database",
         _ => "untrusted content",
     };
     format!(
@@ -372,8 +479,9 @@ pub fn map_event(
             }
             let mut out: Vec<UiEvent> = map_loop(&event, totals).into_iter().collect();
             // The main agent's plan call: its new list, pinned above the prompt (#15). Subagents have no plan tool.
+            // #303: an approved exit_plan seeds it too.
             if let LoopEvent::ToolEnd { call, run } = &event
-                && call.name == "plan"
+                && (call.name == "plan" || call.name == marv_tools::exit_plan::EXIT_PLAN)
                 && let Some(items) = plan_of(run)
             {
                 out.push(UiEvent::Plan(items));
@@ -413,6 +521,15 @@ pub fn map_event(
         SessionEvent::Notice { text } => vec![system(printable(&format!("✻ {text}")), false)],
         // Runtime-kernel §16.7: the person's message a budget's limit kept from being sent, back in the prompt (Tab).
         SessionEvent::Unsent { text } => vec![UiEvent::Suggestion(text)],
+        // #175: what the quarantined reader saw in the image (printable already; again here, as for any model text).
+        SessionEvent::ImageDescribed { text } => {
+            vec![system(printable(&format!("✻ Image description (quoted to the model as data):\n{text}")), false)]
+        }
+        // #306: dim, under the person's message; paths they typed or the project names (printable).
+        SessionEvent::Attached { items } => {
+            let line = marv_session::mentions::Attachments { items, ..Default::default() }.line();
+            vec![system(printable(&line), false)]
+        }
         SessionEvent::CheckpointFailed { message } => {
             // Said once while the same failure lasts (`checkpoint_turn`), so it says what follows for later turns. A
             // reason that's a sentence of its own (no git) loses its full stop inside the parentheses: "…worktrees.)."
@@ -445,6 +562,7 @@ fn provider_id(kind: ProviderKind, custom: Option<&str>) -> ProviderId {
         ProviderKind::Kimi => ProviderId::Kimi,
         ProviderKind::DeepSeek => ProviderId::DeepSeek,
         ProviderKind::Qwen => ProviderId::Qwen,
+        ProviderKind::Anthropic => ProviderId::Anthropic,
         ProviderKind::LlamaCpp => ProviderId::LlamaCpp,
         ProviderKind::Custom => ProviderId::Custom(custom.unwrap_or_default().to_string()),
     }
@@ -459,6 +577,7 @@ fn provider_kind(id: &ProviderId) -> ProviderKind {
         ProviderId::Kimi => ProviderKind::Kimi,
         ProviderId::DeepSeek => ProviderKind::DeepSeek,
         ProviderId::Qwen => ProviderKind::Qwen,
+        ProviderId::Anthropic => ProviderKind::Anthropic,
         ProviderId::LlamaCpp => ProviderKind::LlamaCpp,
         ProviderId::Custom(_) => ProviderKind::Custom,
     }
@@ -491,7 +610,7 @@ fn model_info(m: marv_provider::ModelInfo) -> view::ModelInfo {
 
 /// The providers setup offers: OpenRouter, the plans, and Ollama. The Z.ai Coding Plan and Sign in with ChatGPT (#159)
 /// when their switch is on (`marv_provider::offered`: ChatGPT's on, Z.ai's off) or the config already uses them; Kimi Code,
-/// DeepSeek and Qwen's Coding Plan always.
+/// DeepSeek and Qwen's Coding Plan always. #276: Anthropic (your own API key) always, next to OpenRouter.
 /// #278: llama.cpp after Ollama, when a llama-server is found (or the config already uses it).
 fn offered_kinds(current: Option<ProviderKind>, llama_cpp: bool) -> Vec<ProviderKind> {
     let plans = [
@@ -501,7 +620,7 @@ fn offered_kinds(current: Option<ProviderKind>, llama_cpp: bool) -> Vec<Provider
         (ProviderKind::Qwen, true),
         (ProviderKind::DeepSeek, true),
     ];
-    let mut kinds = vec![ProviderKind::OpenRouter];
+    let mut kinds = vec![ProviderKind::OpenRouter, ProviderKind::Anthropic];
     kinds.extend(plans.into_iter().filter(|&(kind, on)| on || current == Some(kind)).map(|(kind, _)| kind));
     kinds.push(ProviderKind::Ollama);
     if llama_cpp || current == Some(ProviderKind::LlamaCpp) {
@@ -741,8 +860,10 @@ fn url_host(url: &str) -> String {
 /// The MCP manager, as startup makes it: always (so `/mcp add` can start the first server), starting in the
 /// background. The config's problems are for the startup notice.
 pub fn start_mcp(root: &Path, home: &Path, config_dir: &Path, env: &Env) -> (McpHandle, Vec<String>) {
-    let loaded =
+    let mut loaded =
         marv_mcp::config::load_mcp_config(root, config_dir, env, marv_mcp::config::Include { personal: true, project: true });
+    // #313: installed plugins' servers, after the person's own.
+    marv_session::plugins::merge_mcp(&mut loaded, marv_session::plugins::load_mcp(config_dir, root, env));
     let mcp = marv_mcp::manager::McpManager::new(
         loaded.servers,
         marv_mcp::manager::ManagerOptions {
@@ -786,7 +907,9 @@ struct Ask {
     id: u64,
     /// Herdr's message: the asking subagent and the request's label.
     message: String,
-    answer: oneshot::Sender<marv_tools::Decision>,
+    /// The App's answer as it gave it: an approval maps it to a `marv_tools::Decision`, a question (#305) reads the
+    /// answers out of it.
+    answer: oneshot::Sender<view::Decision>,
 }
 
 /// What the bridge has handed out and not yet seen finish: approvals and work. Herdr's state follows it.
@@ -802,6 +925,8 @@ pub struct Activity {
     herdr: Option<HerdrReporter>,
     /// The mesh radio (#124): its presence's state follows Herdr's (blocked is `waiting`).
     radio: Mutex<Option<Arc<Radio>>>,
+    /// #312: the user's status line command, poked on every event (it runs only when its JSON changed).
+    status_line: Mutex<Option<marv_session::statusline::StatusLineRunner>>,
 }
 
 impl Activity {
@@ -814,11 +939,15 @@ impl Activity {
             held: AtomicBool::new(false),
             herdr,
             radio: Mutex::default(),
+            status_line: Mutex::default(),
         })
     }
 
     fn emit(&self, event: UiEvent) {
         let _ = self.tx.send(event);
+        if let Some(runner) = self.status_line.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            runner.poke();
+        }
     }
 
     /// Herdr's state: blocked at an approval, working while busy or while the keyboard is held (the palette, setup,
@@ -865,7 +994,7 @@ impl Activity {
         self.report();
     }
 
-    fn answer(&self, id: u64, decision: marv_tools::Decision) {
+    fn answer(&self, id: u64, decision: view::Decision) {
         let ask = {
             let mut asks = self.asks.lock().unwrap_or_else(|e| e.into_inner());
             asks.iter().position(|a| a.id == id).map(|i| asks.remove(i))
@@ -925,12 +1054,128 @@ impl marv_tools::Approver for TuiApprover {
         activity.report();
         activity.emit(UiEvent::Approval { id: ApprovalId(id), request: approval_request(&request) });
         // The App gone (its queue dropped) answers no, like a stopped run.
-        receive.await.unwrap_or(marv_tools::Decision::No)
+        decision(receive.await.unwrap_or(view::Decision::No))
+    }
+}
+
+/// What `/mode` (and shift+tab) says it did (#303).
+fn mode_notice(mode: marv_session::session::SessionMode, busy: bool) -> String {
+    let when = if busy { " from the next message" } else { "" };
+    match mode {
+        marv_session::session::SessionMode::Plan => format!(
+            "Plan mode{when}: Marv reads and searches but changes nothing, then shows you a plan to approve. (Switching modes changes the tools Marv sends, so the next request isn't cached.)"
+        ),
+        marv_session::session::SessionMode::Default => format!("Default mode{when}: every tool is back."),
+    }
+}
+
+/// The session's asker (#305): the model's questions go to the App's approval queue (as a request with `questions`,
+/// shown as a picker) and wait for the person's answers. `exit_plan`'s plan goes into the transcript first, whole.
+pub struct TuiAsker(pub Arc<Activity>);
+
+#[async_trait]
+impl marv_tools::Asker for TuiAsker {
+    async fn ask(&self, request: marv_tools::AskRequest) -> marv_tools::AskAnswer {
+        let activity = &self.0;
+        if let Some(plan) = &request.plan {
+            activity.emit(UiEvent::Message(view::Message { markdown: true, ..message(Role::Assistant, plan.clone()) }));
+        }
+        let id = activity.next.fetch_add(1, Ordering::SeqCst);
+        let (send, receive) = oneshot::channel();
+        let header = request.questions.first().map(|q| q.header.clone()).unwrap_or_default();
+        let message = if request.plan.is_some() { "a plan to approve".to_string() } else { format!("a question: {header}") };
+        activity.asks.lock().unwrap_or_else(|e| e.into_inner()).push(Ask { id, message, answer: send });
+        let _forget = Forget(activity, id);
+        activity.report();
+        activity.emit(UiEvent::Approval { id: ApprovalId(id), request: question_request(&request) });
+        match receive.await {
+            Ok(view::Decision::Answered(answers)) => marv_tools::AskAnswer::Answered(answers),
+            // Esc, a stopped turn, or the App gone.
+            _ => marv_tools::AskAnswer::Dismissed,
+        }
+    }
+
+    /// #328: the masked input, in the approval queue like a question. The value goes straight back to the session's
+    /// store: it's never put in the transcript, a notice or the log.
+    async fn secret(&self, request: marv_tools::SecretAsk) -> marv_tools::SecretAnswer {
+        let activity = &self.0;
+        let id = activity.next.fetch_add(1, Ordering::SeqCst);
+        let (send, receive) = oneshot::channel();
+        let message = format!("a secret: {}", request.name);
+        activity.asks.lock().unwrap_or_else(|e| e.into_inner()).push(Ask { id, message, answer: send });
+        let _forget = Forget(activity, id);
+        activity.report();
+        activity.emit(UiEvent::Approval { id: ApprovalId(id), request: secret_request(&request) });
+        match receive.await {
+            Ok(view::Decision::Secret(view::SecretGiven::Value(value))) => {
+                marv_tools::SecretAnswer::Value(marv_tools::SecretValue(value.0))
+            }
+            Ok(view::Decision::Secret(view::SecretGiven::Command(command))) => marv_tools::SecretAnswer::Command(command),
+            // Esc, a stopped turn, or the App gone.
+            _ => marv_tools::SecretAnswer::Dismissed,
+        }
+    }
+}
+
+/// The view's request for a secret (#328): no scope (nothing is remembered), the masked input in place of the choices.
+fn secret_request(request: &marv_tools::SecretAsk) -> view::ApprovalRequest {
+    view::ApprovalRequest {
+        tool: marv_tools::secret_request::SECRET_REQUEST.into(),
+        label: request.name.clone(),
+        preview: view::Preview::default(),
+        scope: view::Scope { key: marv_tools::secret_request::SECRET_REQUEST.into(), description: "this secret".into() },
+        agent: None,
+        network: false,
+        once: true,
+        must_ask: true,
+        door: None,
+        reason: false,
+        questions: None,
+        secret: Some(view::SecretPrompt { name: request.name.clone(), purpose: request.purpose.clone() }),
+    }
+}
+
+/// The view's request for questions (#305): no scope (nothing is remembered), the picker in place of the choices.
+fn question_request(request: &marv_tools::AskRequest) -> view::ApprovalRequest {
+    let questions = request
+        .questions
+        .iter()
+        .map(|q| view::Question {
+            question: q.question.clone(),
+            header: q.header.clone(),
+            options: q
+                .options
+                .iter()
+                .map(|o| view::QuestionOption {
+                    label: o.label.clone(),
+                    description: o.description.clone(),
+                    recommended: o.recommended,
+                })
+                .collect(),
+            multi_select: q.multi_select,
+        })
+        .collect();
+    let tool = if request.plan.is_some() { "exit_plan" } else { "ask_user" };
+    view::ApprovalRequest {
+        tool: tool.into(),
+        label: request.questions.first().map(|q| q.header.clone()).unwrap_or_default(),
+        preview: view::Preview::default(),
+        scope: view::Scope { key: tool.into(), description: "this question".into() },
+        agent: None,
+        network: false,
+        once: true,
+        must_ask: true,
+        door: None,
+        reason: false,
+        questions: Some(view::QuestionSet { questions, plan: request.plan.clone() }),
+        secret: None,
     }
 }
 
 fn decision(d: view::Decision) -> marv_tools::Decision {
     match d {
+        // An approval is never answered with answers: the App sends those only for a question (#305).
+        view::Decision::Answered(_) | view::Decision::Secret(_) => marv_tools::Decision::No,
         view::Decision::Yes => marv_tools::Decision::Yes,
         view::Decision::Always => marv_tools::Decision::Always,
         view::Decision::No => marv_tools::Decision::No,
@@ -965,6 +1210,9 @@ pub struct Startup {
     pub role: Option<marv_session::roles::Role>,
     /// `--team`: the team the chat is one of (`marv_session::teams`): its brief follows the role, fixed for the session.
     pub team: Option<marv_session::teams::Team>,
+    /// The output styles `/style` picks from (#310): the built-in ones, the person's and a trusted project's.
+    pub styles: Vec<marv_session::styles::OutputStyle>,
+    pub style_problems: Vec<String>,
     /// The project's instruction files, skills and agent types as startup found them, and whether the person trusted
     /// them (`marv_session::project_trust`): `instructions`, `skills` and `agents` were loaded to match.
     pub project_files: ProjectFiles,
@@ -981,6 +1229,10 @@ pub struct Startup {
     pub pre_approved: Vec<String>,
     /// Extra writable sandbox folders (#98), resolved (canonical, refused ones left out).
     pub writable: Vec<PathBuf>,
+    /// The folders added to the session (#307): the project's saved ones and this run's `--add-dir`, checked.
+    pub added: Vec<PathBuf>,
+    /// Saved or `--add-dir` folders that were refused, for the startup notice.
+    pub added_problems: Vec<String>,
     /// Problems with those two (an unknown scope name, a refused writable folder), for the startup notice.
     pub approval_problems: Vec<String>,
     /// gh is there and logged in (checked once at startup): the session offers the github tool (#47).
@@ -1004,6 +1256,8 @@ pub struct Startup {
 /// The TUI's `SessionPort` over a [`MarvSession`].
 pub struct Bridge {
     session: MarvSession,
+    /// Notifications (#324), when the user's config names a sink: told the terminal's focus and the person's keys.
+    notifier: Option<Arc<marv_session::notify::Notifier>>,
     activity: Arc<Activity>,
     root: PathBuf,
     home: PathBuf,
@@ -1019,6 +1273,8 @@ pub struct Bridge {
     agents: Vec<marv_session::agents::AgentType>,
     agent_problems: Vec<String>,
     role_problems: Vec<String>,
+    /// Style files that couldn't be loaded, and a `"style"` in the config that isn't there (#310).
+    style_problems: Vec<String>,
     /// What `/trust` trusts: the files as startup showed them (a file changed since asks again at the next start).
     project_files: ProjectFiles,
     project_trust: TrustStatus,
@@ -1030,6 +1286,7 @@ pub struct Bridge {
     pre_approved: Vec<String>,
     writable: Vec<PathBuf>,
     approval_problems: Vec<String>,
+    added_problems: Vec<String>,
     sessions: Option<Arc<SessionStore>>,
     trajectories_dir: Option<PathBuf>,
     last_checks: Mutex<Option<ProjectCheckResult>>,
@@ -1071,9 +1328,29 @@ pub struct Bridge {
     /// What it set that was ignored (hooks #108, approvals #98, the mesh #124, anything not on the list): the startup
     /// note.
     project_note: Option<String>,
+    /// The hooks' startup note beyond what `project_note` says already: the installed plugins' problems (#313).
+    hooks_refused: Option<String>,
     /// The next-step suggestion being asked for after a turn: a new turn, a command or Esc stops it.
     suggesting: Mutex<Option<CancellationToken>>,
+    /// #306: the project's paths for the prompt's `@` list, listed once and again when they're old.
+    mention_paths: Arc<Mutex<MentionPaths>>,
 }
+
+/// [`Bridge::mention_paths`]: the last list, the added folders it covers (#307), when it was made, and whether a
+/// listing runs.
+#[derive(Default)]
+struct MentionPaths {
+    list: Option<Arc<Vec<String>>>,
+    added: Vec<PathBuf>,
+    at: Option<std::time::Instant>,
+    listing: bool,
+}
+
+/// How often the TUI looks for its session's due wake-ups (#327).
+const WAKEUP_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The `@` list's paths are listed again when they're older than this (files come and go during a session).
+const MENTION_PATHS_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// [`Bridge::gate`]'s state.
 #[derive(Default)]
@@ -1099,6 +1376,8 @@ struct Gate {
 struct Queued {
     text: String,
     for_model: Option<String>,
+    /// #175: the images attached to it (only a message the person sent while idle; a queued line has none).
+    images: Vec<marv_core::ImagePart>,
     /// Already in the App's transcript (it sent it as if idle): starts whatever happens, never listed nor edited.
     /// Otherwise the person queued it: listed above the prompt ([`UiEvent::Queued`]), and its line is shown when it
     /// starts.
@@ -1144,6 +1423,24 @@ fn factory(config: &Config, make: &MakeProvider, load: &LoadModels) -> ProviderC
 }
 
 impl Bridge {
+    /// #175: reads an image for the prompt (the clipboard's, or a file's) and hands it to the App as a chip.
+    fn attach_image(self: &Arc<Self>, source: view::ImageSource) {
+        let bridge = self.clone();
+        // Reading the clipboard runs a program and decoding takes a moment: off the UI thread.
+        tokio::task::spawn_blocking(move || {
+            let read = match source {
+                view::ImageSource::Clipboard => {
+                    marv_tui::clipboard::read_image().and_then(|bytes| marv_session::images::prepare(&bytes, "clipboard"))
+                }
+                view::ImageSource::Path(path) => marv_session::images::read_file(&resolve_typed_path(&path, &bridge.root)),
+            };
+            match read {
+                Ok(image) => bridge.emit(UiEvent::ImageAttached(image)),
+                Err(e) => bridge.emit(system(e, true)),
+            }
+        });
+    }
+
     /// Makes the session from what startup found; events go to `tx`.
     pub fn start(s: Startup, tx: UnboundedSender<UiEvent>) -> anyhow::Result<Arc<Self>> {
         let activity = Activity::new(tx.clone(), s.herdr);
@@ -1175,13 +1472,23 @@ impl Bridge {
         init.meters = Some(Arc::new(marv_session::allocator::MeterBook::for_person(&s.config_dir, &s.home)));
         // A worker a Herdr door spawned is charged to the chat that spawned it (the real environment only).
         init.meter_chat = marv_session::allocator::meter_chat_from_env(&s.env);
+        init.styles = s.styles.clone();
+        init.style = config.style.clone();
+        init.image_model = config.image_model.clone();
+        init.images = config.images;
         init.memory = s.memory.clone();
         init.mcp = s.mcp.clone();
         // Marv's own keys, redacted from every tool result (docs/SECURITY.md; the MCP servers' tokens are added per turn).
         init.secrets = marv_session::config::configured_secrets(s.file.as_ref(), &s.env, Some(&config));
+        // The person's secrets (#328): the user config's "secrets", Marv's MARV_SECRET_* variables, and what they give.
+        init.user_secrets = marv_session::config::user_secrets(s.file.as_ref(), &s.env);
+        // Where web_search goes (#302); its keys are among the secrets above.
+        init.web_search = Arc::new(config.web_search.clone());
+        init.databases = marv_session::config::databases(s.file.as_ref());
         // The CLI started them, so the CLI closes them (on the way out).
         init.owns_mcp = false;
         init.approve = Some(Arc::new(TuiApprover(activity.clone())));
+        init.ask = Some(Arc::new(TuiAsker(activity.clone())));
         init.mesh = s.mesh.clone();
         // #124: the TUI's session can be on the radio; the first conversation offers radio_tx if the user's own
         // config has the radio on (the radio itself joins once the door is open: `set_radio`).
@@ -1198,15 +1505,21 @@ impl Bridge {
         init.formatter = config.formatter;
         init.compact_tokens = config.compact_tokens;
         (init.compaction, init.compact_tail_tokens) = (config.compaction, config.compact_tail_tokens);
+        // #289: a person is waiting for the answer: on unless the config says otherwise.
+        init.answer_checkpoint = config.answer_checkpoint.unwrap_or(marv_agent::agent::DEFAULT_ANSWER_CHECKPOINT);
         // #98: the config's "approve" and this run's --approve seed the session's "always" scopes; the writable
         // folders are resolved and checked already (refused ones are in approval_problems, not here).
         init.pre_approved = s.pre_approved.clone();
         init.writable = s.writable.clone();
+        // #307: the added folders, saved for this project as they change (/add-dir, /remove-dir).
+        init.added = s.added.clone();
+        init.added_store = Some(marv_session::added_dirs::AddedDirs::new(&s.config_dir, &s.root));
         // The person at this terminal approves each command on the host (#52); gh where it's logged in (#47).
         init.host_commands = true;
         init.github = s.github;
         // In a Herdr pane, the herdr tool (#74): reads, light actions, and commands and workers asked every time.
-        let outside: Vec<PathBuf> = std::iter::once(s.root.clone()).chain(s.writable.iter().cloned()).collect();
+        let outside: Vec<PathBuf> =
+            std::iter::once(s.root.clone()).chain(s.writable.iter().cloned()).chain(s.added.iter().cloned()).collect();
         init.herdr = marv_session::herdr_door::setup_from_env(&s.env, config.herdr_peers, &outside);
         // Spawned by a Marv whose conversation held untrusted text (MARV_TAINTED=1, #74): start tainted.
         init.tainted_at_start = marv_session::config::tainted_at_start(&s.env);
@@ -1223,24 +1536,62 @@ impl Bridge {
         init.checkpoints = config.checkpoints;
         init.checkpoints_dir = Some(s.config_dir.join("checkpoints").join(project_key(&s.root)));
         // Session-start hooks (#108): from the user's own config file only. A project's naming some is only told.
-        init.hooks = marv_session::hooks::session_start_hooks(s.file.as_ref());
-        let (on_change, on_warning) = (tx.clone(), tx.clone());
+        let hooks_refused;
+        (init.hooks, hooks_refused) = marv_session::hooks::session_start_hooks(&s.root, &s.store.path, s.file.as_ref());
+        // Lifecycle hooks (#304): the same file, the same rule.
+        init.event_hooks = Arc::new(marv_session::hooks::event_hooks(&s.store.path, s.file.as_ref()));
+        let on_warning = tx.clone();
         // The model's info arrived (its context window): the status bar is asked again via `status_info`, below.
+        // Through `emit`, so a status line command (#312) hears of it too (a process started or ended).
         let changed = Arc::new(Mutex::new(None::<std::sync::Weak<Bridge>>));
         let changed_in = changed.clone();
         init.on_change = Some(Arc::new(move || {
             if let Some(bridge) = changed_in.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|w| w.upgrade()) {
-                let _ = on_change.send(UiEvent::StatusInfo(bridge.status_info()));
+                bridge.emit(UiEvent::StatusInfo(bridge.status_info()));
             }
         }));
         init.on_warning = Some(Arc::new(move |text: String| {
             let _ = on_warning.send(system(text, true));
         }));
+        // #319: a background subagent finished between turns (its label is the model's words).
+        let on_notice = tx.clone();
+        init.on_notice = Some(Arc::new(move |text: String| {
+            let _ = on_notice.send(system(format!("✻ {}", printable(&text)), false));
+        }));
+        // #324: notifications, from the user's own config only. The bell is the App's to write (it owns the terminal):
+        // OSC 777 where the terminal is known to take it (VTE's, foot), OSC 9 elsewhere.
+        let notifier = config.notify.clone().map(|settings| {
+            let notifier = marv_session::notify::Notifier::new(settings, true);
+            let osc777 = s.env.contains_key("VTE_VERSION") || s.env.get("TERM").is_some_and(|t| t.starts_with("foot"));
+            let bell = tx.clone();
+            notifier.set_bell(Arc::new(move |note: &marv_session::notify::Note| {
+                let _ = bell.send(UiEvent::Bell { title: note.title.clone(), body: note.body.clone(), osc777 });
+            }));
+            notifier
+        });
+        init.notify = notifier.clone();
+        // #327: wake_me's wake-ups, kept in Marv's folder; this TUI fires its own session's while it runs
+        // (`watch_wakeups`), and Marv's OS timer, if installed, the rest.
+        init.wakeups = Some(marv_session::schedule::ScheduleStore::new(&s.config_dir));
+        init.wakeups_held = true;
+        init.wakeups_timer = crate::schedule_cmd::timer_installed(&s.home, &s.env);
+        // #312: like the hooks, only the user's own config names a status line (a project's is refused with them).
+        let status_line = marv_session::statusline::status_line_command(s.file.as_ref());
         let session = MarvSession::new(init)?;
+        let mut style_problems = s.style_problems;
+        if let Some(name) = &config.style
+            && session.style() != marv_session::styles::style_key(name)
+        {
+            style_problems.push(format!(
+                "\"style\": \"{}\" in your config isn't an output style here, so Marv starts with default (/style lists them).",
+                printable(name)
+            ));
+        }
         let trajectories_dir = s.trajectories.as_ref().map(|t| t.dir.join(project_key(&s.root)));
         let config_seen = std::fs::metadata(&s.store.path).and_then(|m| m.modified()).ok();
         let bridge = Arc::new(Self {
             session,
+            notifier,
             activity,
             root: s.root,
             home: s.home,
@@ -1255,6 +1606,7 @@ impl Bridge {
             agents: s.agents,
             agent_problems: s.agent_problems,
             role_problems: s.role_problems,
+            style_problems,
             project_files: s.project_files,
             project_trust: s.project_trust,
             memory: s.memory.map(|(paths, _)| paths),
@@ -1265,6 +1617,7 @@ impl Bridge {
             pre_approved: s.pre_approved,
             writable: s.writable,
             approval_problems: s.approval_problems,
+            added_problems: s.added_problems,
             sessions: s.sessions,
             trajectories_dir,
             last_checks: Mutex::default(),
@@ -1288,11 +1641,62 @@ impl Bridge {
             radio: Mutex::default(),
             gate: Mutex::default(),
             project_note: project.note,
+            hooks_refused: beyond_project_note(hooks_refused),
             project: project.settings,
             suggesting: Mutex::default(),
+            mention_paths: Arc::default(),
         });
         *changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&bridge));
+        if let Some(line) = status_line {
+            bridge.start_status_line(line, tx);
+        }
         Ok(bridge)
+    }
+
+    /// #312: runs the user's status line command in the background; what it prints replaces the bar's right side, and
+    /// a failure puts the built-in bar back, told once in the transcript.
+    fn start_status_line(self: &Arc<Self>, line: marv_session::statusline::StatusLine, tx: UnboundedSender<UiEvent>) {
+        use marv_session::statusline::{StatusLineRunner, StatusUpdate};
+        let me = Arc::downgrade(self);
+        let payload = move || me.upgrade().map(|b| b.status_payload()).unwrap_or_default();
+        // Straight to the App, not through `emit`: its own output isn't a change to run again for.
+        let on_update = move |update: StatusUpdate| {
+            let _ = match update {
+                StatusUpdate::Show(text) => tx.send(UiEvent::StatusLine(Some(text))),
+                StatusUpdate::Fallback { error } => {
+                    if let Some(error) = error {
+                        let _ = tx.send(system(printable(&error), true));
+                    }
+                    tx.send(UiEvent::StatusLine(None))
+                }
+            };
+        };
+        let runner = StatusLineRunner::start(line, self.root.clone(), payload, on_update);
+        *self.activity.status_line.lock().unwrap_or_else(|e| e.into_inner()) = runner;
+    }
+
+    /// What the status line command gets on stdin (#312).
+    fn status_payload(&self) -> marv_session::statusline::StatusPayload {
+        let (provider, model) = self.session.provider_and_model();
+        let usage = self.session.usage();
+        let info = self.status_info();
+        marv_session::statusline::StatusPayload {
+            marv_version: self.version.clone(),
+            session_id: self.session.id(),
+            cwd: self.root.to_string_lossy().into_owned(),
+            provider,
+            model,
+            cost: if usage.totals.local == Some(true) { None } else { usage.totals.cost },
+            context: marv_session::statusline::StatusContext::new(
+                usage.last.map(|u| u.prompt_tokens + u.completion_tokens),
+                info.context_length,
+            ),
+            yolo: info.yolo,
+            mode: self.session.mode().as_str().to_string(),
+            style: self.session.style(),
+            busy: self.activity.busy.load(Ordering::SeqCst),
+            processes: info.processes,
+        }
     }
 
     pub fn session(&self) -> &MarvSession {
@@ -1329,6 +1733,20 @@ impl Bridge {
             // The process manager calls the session's on_change when one starts or ends: the bar is asked again.
             processes: self.session.processes().iter().filter(|p| p.state == marv_tools::ProcessState::Running).count(),
             mail: self.session.mesh().map_or(0, |mesh| mesh.unread(&marv_session::mesh::parent_id()).len()),
+            // #310: only a style other than default is worth the room.
+            style: Some(self.session.style()).filter(|s| s != marv_session::styles::DEFAULT_STYLE),
+            plan: self.session.mode() == marv_session::session::SessionMode::Plan,
+            // #319: one line per background subagent still running (the registry calls on_change as they go).
+            agents: self
+                .session
+                .subagents()
+                .into_iter()
+                .filter(|a| a.running && a.background)
+                .map(|a| {
+                    let line = if a.line.is_empty() { "starting…".to_string() } else { a.line };
+                    format!("{} · {} · {line}", a.id, a.label)
+                })
+                .collect(),
         }
     }
 
@@ -1449,6 +1867,26 @@ impl Bridge {
                 },
             ));
         }
+        // #307: the added folders, restored or from --add-dir, in one line; and any that were left out.
+        if let Some(line) = marv_session::added_dirs::startup_line(&self.session.added_dirs(), &self.home) {
+            notes.push((
+                NoticeTone::Info,
+                NoticeItem {
+                    text: line,
+                    detail: Some(vec![
+                        "Marv reads and changes files there, asked like the project's; sandboxed commands can write there."
+                            .into(),
+                        "/add-dir lists them and adds one; /remove-dir drops one.".into(),
+                    ]),
+                },
+            ));
+        }
+        if !self.added_problems.is_empty() {
+            notes.push((
+                NoticeTone::Warning,
+                NoticeItem { text: "A folder wasn't added".into(), detail: Some(self.added_problems.clone()) },
+            ));
+        }
         if let Some(cut) = cut {
             let item = instructions_cut_item(cut);
             notes.push((NoticeTone::Info, NoticeItem { text: item.text, detail: item.detail }));
@@ -1488,7 +1926,20 @@ impl Bridge {
                 },
             ));
         }
+        if !self.style_problems.is_empty() {
+            let n = self.style_problems.len();
+            notes.push((
+                NoticeTone::Error,
+                NoticeItem {
+                    text: format!("{} (see /style)", counted(n, "output style problem", "output style problems")),
+                    detail: Some(self.style_problems.clone()),
+                },
+            ));
+        }
         if let Some(refused) = &self.project_note {
+            notes.push((NoticeTone::Warning, NoticeItem { text: refused.clone(), detail: None }));
+        }
+        if let Some(refused) = &self.hooks_refused {
             notes.push((NoticeTone::Warning, NoticeItem { text: refused.clone(), detail: None }));
         }
         // A project's instructions the person hasn't trusted (a cloned repository's): quoted to the model as data.
@@ -1606,7 +2057,7 @@ impl Bridge {
     }
 
     /// Runs one turn's events through the mapping, on its own task.
-    fn run_turn(self: &Arc<Self>, text: String, for_model: Option<String>) {
+    fn run_turn(self: &Arc<Self>, text: String, for_model: Option<String>, images: Vec<marv_core::ImagePart>) {
         // The person typed: radio wakes paused by the overall limit may wake again (#124).
         self.radio_wake_limit.lock().unwrap_or_else(|e| e.into_inner()).person_typed();
         // And rule-issued inbox wakes paused by theirs (runtime-kernel 2b; none exist yet, and the person's wires are
@@ -1623,7 +2074,7 @@ impl Bridge {
                 // Already in the App's transcript: ahead of the person's queued messages (behind other shown input),
                 // so it runs next, in the order the transcript shows. The person sent something: no hold.
                 let at = gate.queued.iter().position(|q| !q.shown).unwrap_or(gate.queued.len());
-                gate.queued.insert(at, Queued { text, for_model, shown: true });
+                gate.queued.insert(at, Queued { text, for_model, images, shown: true });
                 gate.held = false;
                 if gate.woken {
                     self.emit(system("A mesh message woke Marv just now: yours goes next, when that turn ends.", false));
@@ -1636,7 +2087,7 @@ impl Bridge {
             // Working from before the turn's task starts, so Herdr hears it before anything the turn asks.
             self.activity.set_busy(true);
         }
-        self.start_claimed(text, for_model, false);
+        self.start_claimed(text, for_model, images, false);
     }
 
     /// Enter while a turn runs (#184): the message waits for the turn, listed above the prompt. The person sent another
@@ -1650,7 +2101,7 @@ impl Bridge {
                 return;
             }
             gate.held = false;
-            gate.queued.push_back(Queued { text, for_model: None, shown: false });
+            gate.queued.push_back(Queued { text, for_model: None, images: Vec::new(), shown: false });
             let next = if gate.turn {
                 None
             } else {
@@ -1662,11 +2113,11 @@ impl Bridge {
         };
         // Always the list after the change: the App listed it already (it thought a turn ran).
         self.emit(UiEvent::Queued(listed));
-        if let Some(Queued { text, for_model, shown }) = next {
+        if let Some(Queued { text, for_model, images, shown }) = next {
             if !shown {
                 self.emit(UiEvent::Message(message(Role::User, text.clone())));
             }
-            self.start_claimed(text, for_model, !shown);
+            self.start_claimed(text, for_model, images, !shown);
         }
     }
 
@@ -1683,7 +2134,7 @@ impl Bridge {
             }
             let at = gate.queued.iter().position(|q| !q.shown).unwrap_or(gate.queued.len());
             for (i, text) in texts.into_iter().enumerate() {
-                gate.queued.insert(at + i, Queued { text, for_model: None, shown: false });
+                gate.queued.insert(at + i, Queued { text, for_model: None, images: Vec::new(), shown: false });
             }
             gate.listed()
         };
@@ -1709,9 +2160,10 @@ impl Bridge {
     /// Sends a message on a gate already taken for it.
     /// `queued`: the person's queued message (#184): refused, it goes back to the front of the queue (held, as any
     /// failure holds it), never lost.
-    fn start_claimed(self: &Arc<Self>, text: String, for_model: Option<String>, queued: bool) {
+    fn start_claimed(self: &Arc<Self>, text: String, for_model: Option<String>, images: Vec<marv_core::ImagePart>, queued: bool) {
         self.stop_suggesting();
-        let turn = match self.session.send(&text, SendOptions { for_model: for_model.clone(), cancel: None }) {
+        let options = SendOptions { for_model: for_model.clone(), cancel: None, images: images.clone() };
+        let turn = match self.session.send(&text, options) {
             Ok(turn) => {
                 self.radio_title();
                 turn
@@ -1723,7 +2175,7 @@ impl Bridge {
                 if queued {
                     let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                     let at = gate.queued.iter().position(|q| !q.shown).unwrap_or(gate.queued.len());
-                    gate.queued.insert(at, Queued { text, for_model, shown: false });
+                    gate.queued.insert(at, Queued { text, for_model, images, shown: false });
                     let listed = gate.listed();
                     drop(gate);
                     self.emit(UiEvent::Queued(listed));
@@ -1774,12 +2226,12 @@ impl Bridge {
             self.emit(UiEvent::Queued(listed));
         }
         match next {
-            Some(Queued { text, for_model, shown }) => {
+            Some(Queued { text, for_model, images, shown }) => {
                 if !shown {
                     // As if typed now: the person's line, then the turn (the App starts it on its first event).
                     self.emit(UiEvent::Message(message(Role::User, text.clone())));
                 }
-                self.start_claimed(text, for_model, !shown)
+                self.start_claimed(text, for_model, images, !shown)
             }
             // Idle again: a message that rang the mail bell while busy, after the turn's last inbox read (its final
             // reply runs no `after_step`), would otherwise wait for some later message. `wake` checks everything
@@ -1935,6 +2387,90 @@ impl Bridge {
         }
     }
 
+    /// `/rewind` and Esc Esc (#308): the person's earlier messages, for the picker. Outside a turn only.
+    fn rewind_list(self: &Arc<Self>) {
+        if self.activity.busy.load(Ordering::SeqCst) || self.session.busy() {
+            return self.emit(system(REWIND_WORKING, true));
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            match me.session.rewind_points().await {
+                Ok(points) => me.emit(UiEvent::RewindPoints(points.into_iter().map(view_rewind_point).collect())),
+                Err(e) => me.emit(system(format!("Couldn't list your earlier messages: {e}"), true)),
+            }
+        });
+    }
+
+    /// The rewind picker's choice: puts it back, then shows what happened (the message back in the prompt for a
+    /// rewind of the conversation).
+    fn rewind_to(self: &Arc<Self>, turn: u32, kind: view::RewindKind) {
+        if self.activity.busy.load(Ordering::SeqCst) || self.session.busy() {
+            return self.emit(system(REWIND_WORKING, true));
+        }
+        let me = self.clone();
+        self.activity.set_busy(true);
+        tokio::spawn(async move {
+            let kind = match kind {
+                view::RewindKind::Both => marv_session::RewindKind::Both,
+                view::RewindKind::Conversation => marv_session::RewindKind::Conversation,
+                view::RewindKind::Files => marv_session::RewindKind::Files,
+            };
+            me.emit(UiEvent::Busy(Some("Going back…".into())));
+            let rewound = me.session.rewind(turn, kind).await;
+            me.emit(UiEvent::Busy(None));
+            match rewound {
+                Ok(rewound) => me.show_rewound(rewound),
+                Err(e) => me.emit(system(format!("Couldn't go back: {e}"), true)),
+            }
+            me.activity.set_busy(false);
+        });
+    }
+
+    fn show_rewound(&self, rewound: marv_session::Rewound) {
+        let files = rewound.files.join("; ");
+        let Some(prompt) = rewound.prompt else {
+            let text = if files.is_empty() { "No file changed since that message: nothing to put back.".into() } else { files };
+            return self.emit(system(text, false));
+        };
+        let mut notice = "↶ Went back to your message: edit it and press Enter to carry on from there".to_string();
+        if rewound.saved_as.is_some() {
+            notice.push_str(". The conversation you left is kept as a session of its own (/resume)");
+        }
+        if !files.is_empty() {
+            notice.push_str(&format!(". {files}"));
+        }
+        notice.push('.');
+        self.emit(UiEvent::Rewound(view::Rewound {
+            transcript: rewound.transcript.iter().filter_map(transcript_message).collect(),
+            plan: rewound.plan.as_deref().map(view_plan),
+            prompt,
+            notice,
+        }));
+        self.emit(UiEvent::StatusInfo(self.status_info()));
+    }
+
+    /// `/fork [title]` (#308): carries on in a copy of this session; the original stays for /resume.
+    fn fork(self: &Arc<Self>, title: Option<String>) {
+        if self.activity.busy.load(Ordering::SeqCst) || self.session.busy() {
+            return self.emit(system("Marv is working: stop the current turn (Esc) before /fork.", true));
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            match me.session.fork(title.as_deref()).await {
+                Ok(forked) => {
+                    let text = format!(
+                        "Forked: you're now in \"{}\". The original stays as it was (/resume).",
+                        printable(&forked.title)
+                    );
+                    me.emit(system(text, false));
+                    me.radio_title();
+                    me.report_session(SessionStart::Resume).await;
+                }
+                Err(e) => me.emit(system(format!("Couldn't fork: {e}"), true)),
+            }
+        });
+    }
+
     /// Saves the config, has the session use it from its next turn, and says `notice`.
     ///
     /// Runtime-kernel live UX: merged with the file as it is now (`ConfigStore::save_merged`), so a key this save
@@ -1965,6 +2501,8 @@ impl Bridge {
             max_steps: Some(config.max_steps),
             mcp_tools: Some(config.mcp_tools),
             context_budget: None,
+            // The mode is the session's, not the config's: a config change keeps it.
+            mode: None,
         });
         if let Err(e) = configured {
             self.emit(system(e.to_string(), true));
@@ -2082,6 +2620,13 @@ impl Bridge {
                 self.emit(UiEvent::Message(view::Message { is_error, markdown, ..message(Role::System, text) }))
             }
             CommandAction::Clear => self.clear().await,
+            CommandAction::AddSkills { set, force } => {
+                let (text, is_error) = match marv_session::bundled_skills::add(set.as_deref(), &self.home, force) {
+                    Ok(text) => (text, false),
+                    Err(text) => (text, true),
+                };
+                self.emit(system(text, is_error));
+            }
             CommandAction::Setup => {
                 let file = self.file();
                 self.emit(UiEvent::OpenSetup(setup_context(SetupStart::Reconfigure, file.as_ref(), &config, &self.env)));
@@ -2142,6 +2687,15 @@ impl Bridge {
             }
             // The project's own config narrows yolo off: /yolo on would claim otherwise.
             CommandAction::Yolo { on: true } if self.project.yolo_off => self.emit(system(PROJECT_YOLO_OFF, true)),
+            CommandAction::Mode { mode: None } => {
+                let mode = self.session.mode();
+                self.emit(system(format!("Mode: {} (/mode plan, /mode default; shift+tab switches)", mode.as_str()), false));
+            }
+            CommandAction::Mode { mode: Some(mode) } => {
+                let _ = self.session.configure(marv_session::Configure { mode: Some(mode), ..Default::default() });
+                self.emit(system(mode_notice(mode, self.session.busy()), false));
+                self.emit(UiEvent::StatusInfo(self.status_info()));
+            }
             CommandAction::Yolo { on } => {
                 // What's in effect afterwards: `yolo: false` in the file also stops `approveSandboxed` defaulting to auto.
                 let next = self.with_file(|f| f.yolo = Some(on));
@@ -2213,6 +2767,8 @@ impl Bridge {
                 self.emit(system(text, false));
             }
             CommandAction::Undo => self.undo(),
+            CommandAction::Rewind => self.rewind_list(),
+            CommandAction::Fork { title } => self.fork(title),
             CommandAction::Steps { every } => {
                 let saved = self.with_file(|f| f.max_steps = Some(MaxStepsSetting::Every(every)));
                 // MARV_MAX_STEPS still wins over the file: say what's saved, and what this session actually uses.
@@ -2228,6 +2784,16 @@ impl Bridge {
                 };
                 self.save_config(saved, notice);
             }
+            CommandAction::Style { name } => {
+                let during_turn = self.activity.busy.load(Ordering::SeqCst);
+                match self.session.set_style(&name) {
+                    Ok(name) => {
+                        self.emit(UiEvent::StatusInfo(self.status_info()));
+                        self.emit(system(commands::style_switched(&name, during_turn), false));
+                    }
+                    Err(e) => self.emit(system(e.to_string(), true)),
+                }
+            }
             CommandAction::Feedback { score, note, labels } => self.rate(score, note, labels),
             CommandAction::Resume => {
                 if self.activity.busy.load(Ordering::SeqCst) {
@@ -2236,6 +2802,10 @@ impl Bridge {
                 self.open_picker().await;
             }
             CommandAction::Memory => self.show_memory().await,
+            CommandAction::Context => {
+                let text = marv_session::context::context_report(&self.session.context_breakdown());
+                self.emit(UiEvent::Message(view::Message { markdown: true, ..message(Role::System, text) }));
+            }
             CommandAction::Remember { scope, text } => self.remember(scope, &text).await,
             CommandAction::Forget { text } => self.forget(&text).await,
             CommandAction::Compact { focus } => self.compact(focus),
@@ -2267,6 +2837,11 @@ impl Bridge {
                     });
                 });
             }
+            CommandAction::StopSubagent { id } => self.emit(if self.session.stop_subagent(&id) {
+                system(format!("Stopping {}: its report says what it finished.", printable(&id)), false)
+            } else {
+                system(format!("No running subagent \"{}\". /agents lists them.", printable(&id)), true)
+            }),
             CommandAction::Peers { read, stop } => {
                 if !self.session.herdr_offered() {
                     return self.emit(system("No Herdr peers here: Marv isn't running in a Herdr pane.", true));
@@ -2279,15 +2854,38 @@ impl Bridge {
                 let for_model = marv_session::skills::skill_message(&skill.skill, &args);
                 // As typed: the user's line, then the turn (the App starts it on its first event).
                 self.emit(UiEvent::Message(message(Role::User, line)));
-                self.run_turn(line.to_string(), Some(for_model));
+                self.run_turn(line.to_string(), Some(for_model), Vec::new());
             }
             CommandAction::McpTrust => self.trust_mcp().await,
             CommandAction::TrustProject => self.trust_project().await,
+            CommandAction::AttachImage { path } => self.attach_image(view::ImageSource::Path(path)),
+            CommandAction::AddDir { path: None } => {
+                self.emit(system(commands::added_dirs_text(&self.session.added_dirs(), &self.home), false))
+            }
+            CommandAction::AddDir { path: Some(path) } => match self.session.add_dir(&path).await {
+                Ok(dir) => self.emit(system(
+                    format!(
+                        "Added {}: Marv can read and change files there from your next message (asked like the project's), and sandboxed commands can write there. Saved for this project.",
+                        printable(&shorten_home(&dir, &self.home))
+                    ),
+                    false,
+                )),
+                Err(why) => self.emit(system(why, true)),
+            },
+            CommandAction::RemoveDir { path } => match self.session.remove_dir(&path).await {
+                Ok(dir) => self.emit(system(
+                    format!("Removed {} from this session and this project's saved folders.", printable(&shorten_home(&dir, &self.home))),
+                    false,
+                )),
+                Err(why) => self.emit(system(why, true)),
+            },
             CommandAction::McpAdd { args } => self.add_mcp(&args).await,
+            CommandAction::Plugin(command) => self.plugin(command).await,
             CommandAction::McpSearch { words } => self.find_mcp(&words).await,
             CommandAction::McpRemove { name } => self.remove_mcp(&name).await,
             CommandAction::McpLogin { server } => self.login_mcp(&server).await,
             CommandAction::McpLogout { server } => self.logout_mcp(&server).await,
+            CommandAction::Wakeups { cancel } => self.wakeups(cancel),
             CommandAction::Exit => self.emit(UiEvent::Exit),
         }
     }
@@ -2692,6 +3290,97 @@ impl Bridge {
         gate.closing = true;
         gate.queued.clear();
         self.mesh_watch.cancel();
+        drop(gate);
+        // #327: from now on Marv's OS timer may fire this session's wake-ups.
+        let _ = self.wakeup_store().release(&self.session.id());
+    }
+
+    // ---- Wake-ups (#327) ----
+
+    fn wakeup_store(&self) -> marv_session::schedule::ScheduleStore {
+        marv_session::schedule::ScheduleStore::new(&self.config_dir)
+    }
+
+    /// Looks for this session's due wake-ups every [`WAKEUP_EVERY`] until the App leaves (`mesh_watch`, as the mesh's
+    /// watch), holding them meanwhile so `marv schedule run-due` leaves them to this Marv.
+    pub fn watch_wakeups(self: &Arc<Self>) {
+        let (me, stop) = (Arc::downgrade(self), self.mesh_watch.clone());
+        tokio::spawn(async move {
+            loop {
+                let Some(bridge) = me.upgrade() else { return };
+                bridge.wake_due();
+                drop(bridge);
+                tokio::select! {
+                    _ = tokio::time::sleep(WAKEUP_EVERY) => {}
+                    _ = stop.cancelled() => return,
+                }
+            }
+        });
+    }
+
+    /// Starts the turn of this session's wake-up that's due, if nothing is running and no approval waits; otherwise
+    /// only holds them (it starts at the next look once idle). The turn runs with the saved grants only
+    /// (`MarvSession::wake_up`): nothing in it waits for the person.
+    fn wake_due(self: &Arc<Self>) {
+        let (store, session, now) = (self.wakeup_store(), self.session.id(), marv_session::time::now_ms());
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.closing {
+            return;
+        }
+        if gate.turn || self.activity.busy.load(Ordering::SeqCst) || self.activity.waiting() || self.session.busy() {
+            let _ = store.hold(&session, now);
+            return;
+        }
+        let Ok(Some(wakeup)) = store.hold_and_claim(&session, now) else { return };
+        (gate.turn, gate.woken) = (true, true);
+        self.activity.set_busy(true);
+        drop(gate);
+        self.stop_suggesting();
+        match self.session.wake_up(&wakeup) {
+            Ok(turn) => {
+                self.emit(system(
+                    format!("✻ {}: {}", marv_session::schedule::wake_line(&wakeup), printable(&wakeup.note)),
+                    false,
+                ));
+                self.forward(turn);
+            }
+            Err(_) => self.finished(Ended::Quiet),
+        }
+    }
+
+    /// `/wakeups`: this session's wake-ups, or cancels one (or all).
+    fn wakeups(&self, cancel: Option<String>) {
+        let (store, session) = (self.wakeup_store(), self.session.id());
+        let text = match cancel.as_deref() {
+            Some(which) => match store.cancel(&session, (which != "all").then_some(which)) {
+                Ok(0) => Err(format!("No wake-up {} in this conversation (/wakeups lists them).", printable(which))),
+                Ok(1) => Ok("Cancelled 1 wake-up.".to_string()),
+                Ok(n) => Ok(format!("Cancelled {n} wake-ups.")),
+                Err(e) => Err(e),
+            },
+            None => store.for_session(&session).map(|list| {
+                let now = marv_session::time::now_ms();
+                if list.is_empty() {
+                    return "No wake-ups in this conversation. Marv sets one with wake_me to check back later.".to_string();
+                }
+                let mut text =
+                    String::from("Wake-ups (each starts a turn with only what you approved ahead; /wakeups cancel <id>):");
+                for w in &list {
+                    let when = marv_session::schedule::shown_time(w.at_ms);
+                    text.push_str(&format!(
+                        "\n  {}  {when} ({})  {}",
+                        w.id,
+                        marv_session::schedule::shown_in(w.at_ms, now),
+                        printable(&w.note)
+                    ));
+                }
+                text
+            }),
+        };
+        match text {
+            Ok(text) => self.emit(system(text, false)),
+            Err(e) => self.emit(system(e, true)),
+        }
     }
 
     // ---- MCP (Marv #6, #18, #46) ----
@@ -2790,6 +3479,43 @@ impl Bridge {
                 self.emit(system(format!("{}\n\n{}", lines.join("\n"), self.mcp_when()), failed));
             }
             Err(e) => self.emit(system(format!("Couldn't trust the servers: {e}"), true)),
+        }
+    }
+
+    /// /plugin (#313). `add`: the plugin is copied (or cloned) and read first, then shown in one approval with
+    /// everything it adds; on a yes that exact copy is installed. Nothing of it loads before the next start (the
+    /// system prompt and tool list stay as they are).
+    async fn plugin(&self, command: marv_session::plugins::PluginCommand) {
+        use marv_session::plugins::{self, PluginCommand};
+        let result = match command {
+            PluginCommand::Add { source, .. } => {
+                let label = format!("Looking up {}…", printable(&source));
+                let prepared = self
+                    .busy_with(label, async |_cancel: CancellationToken| {
+                        plugins::prepare(&self.config_dir, &source, &self.root, &|text| self.emit(system(text, false))).await
+                    })
+                    .await;
+                match prepared {
+                    Err(e) => Err(format!("Couldn't add the plugin: {e}")),
+                    Ok(prepared) => {
+                        let request = plugins::add_request(&prepared);
+                        let asked = marv_tools::Approver::approve(&TuiApprover(self.activity.clone()), request).await;
+                        if asked == marv_tools::Decision::Yes {
+                            plugins::install(&self.config_dir, prepared).await
+                        } else {
+                            Ok(format!("Not installed: {}.", prepared.name()))
+                        }
+                    }
+                }
+            }
+            other => {
+                let say = |text: String| self.emit(system(text, false));
+                plugins::run(&self.config_dir, &other, &self.root, &say).await
+            }
+        };
+        match result {
+            Ok(text) => self.emit(UiEvent::Message(view::Message { markdown: true, ..message(Role::System, text) })),
+            Err(text) => self.emit(system(text, true)),
         }
     }
 
@@ -3043,6 +3769,8 @@ impl Bridge {
                     .collect(),
             }
         });
+        let style = self.session.style();
+        let subagents = self.session.subagents();
         let ctx = CommandContext {
             config: &config,
             config_path: shorten_home(&self.store.path, &self.home),
@@ -3050,6 +3778,8 @@ impl Bridge {
             agents: &self.agents,
             agent_problems: &self.agent_problems,
             skill_problems: &self.skill_problems,
+            styles: self.session.styles(),
+            style: &style,
             mcp: Some((&mcp_status, &self.mcp_problems)),
             trajectories_path,
             usage: Some((&usage.totals, usage.last.as_ref(), usage.context_length)),
@@ -3063,6 +3793,7 @@ impl Bridge {
             permissions: Some(&permissions),
             role: self.session.role(),
             diagnostics: diagnostics.as_ref(),
+            subagents: &subagents,
         };
         commands::run_command(line, &ctx)
     }
@@ -3124,14 +3855,25 @@ impl SessionPort for Port {
         setting_infos(&self.0.config())
     }
 
-    fn paste_image(&self) -> Result<String, String> {
-        let bytes = marv_tui::clipboard::clipboard_image()?;
-        let path = marv_session::images::save_pasted(&self.0.config_dir, &bytes)?;
-        Ok(path.to_string_lossy().into_owned())
+    fn send(&self, text: String) {
+        self.send_images(text, Vec::new());
     }
 
-    fn send(&self, text: String) {
-        self.0.run_turn(text, None);
+    /// #175: the images on the prompt's chips, plus any image file the person typed the path of (a typed path is
+    /// theirs, like a pasted one), read here.
+    fn send_images(&self, text: String, mut images: Vec<marv_core::ImagePart>) {
+        for path in typed_image_paths(&text, &self.0.root) {
+            match marv_session::images::read_file(&path) {
+                Ok(image) if !images.iter().any(|i| i.sha256 == image.sha256) => images.push(image),
+                Ok(_) => {}
+                Err(e) => self.0.emit(system(e, true)),
+            }
+        }
+        self.0.run_turn(text, None, images);
+    }
+
+    fn attach_image(&self, source: view::ImageSource) {
+        self.0.attach_image(source);
     }
 
     /// "Send now" (Alt+Enter): into the running turn, at its next step. No turn to take it (it just ended): queued,
@@ -3163,11 +3905,46 @@ impl SessionPort for Port {
     }
 
     fn answer(&self, id: ApprovalId, d: view::Decision) {
-        self.0.activity.answer(id.0, decision(d));
+        self.0.activity.answer(id.0, d);
     }
 
     fn stop_suggesting(&self) {
         self.0.stop_suggesting();
+    }
+
+    /// #306: the cached list at once; a new one (off the async threads) when there's none or it's old.
+    fn list_mentions(&self) {
+        let b = &self.0;
+        let mut cache = b.mention_paths.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = &cache.list {
+            b.emit(UiEvent::MentionPaths(list.clone()));
+        }
+        // A folder added or gone since (#307) lists again at once.
+        let added = b.session.added_dirs();
+        let fresh = cache.at.is_some_and(|at| at.elapsed() < MENTION_PATHS_FRESH) && cache.added == added;
+        if fresh || cache.listing {
+            return;
+        }
+        cache.listing = true;
+        let (bridge, root, home, cache) = (self.0.clone(), b.root.clone(), b.home.clone(), b.mention_paths.clone());
+        tokio::spawn(async move {
+            let dirs = added.clone();
+            let list = tokio::task::spawn_blocking(move || {
+                let mut list = marv_session::mentions::list_mention_paths(&root);
+                list.extend(marv_session::mentions::list_added_paths(&dirs, &home));
+                list
+            })
+            .await;
+            let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+            held.listing = false;
+            if let Ok(list) = list {
+                let list = Arc::new(list);
+                held.list = Some(list.clone());
+                held.added = added;
+                held.at = Some(std::time::Instant::now());
+                bridge.emit(UiEvent::MentionPaths(list));
+            }
+        });
     }
 
     fn abort(&self) {
@@ -3184,6 +3961,18 @@ impl SessionPort for Port {
 
     fn keyboard_held(&self, held: bool) {
         self.0.activity.set_held(held);
+    }
+
+    fn focus(&self, focused: bool) {
+        if let Some(notifier) = &self.0.notifier {
+            notifier.set_focus(focused);
+        }
+    }
+
+    fn touched(&self) {
+        if let Some(notifier) = &self.0.notifier {
+            notifier.touched();
+        }
     }
 
     /// The processes view (ctrl+p): every process, and the selected one's last lines of output.
@@ -3265,6 +4054,11 @@ impl SessionPort for Port {
                 })
                 .await
             })
+        } else if kind == ProviderKind::Anthropic {
+            // #276: the models the key can use, when there is one already (ANTHROPIC_API_KEY, or saved); setup asks for
+            // the key after the model, so a first setup lists Marv's own table.
+            let key = config.api_key.clone().or_else(|| file.as_ref().and_then(|f| f.key_for(kind)).map(str::to_string));
+            Box::pin(async move { marv_provider::models::list_models(kind, "", key.as_deref()).await })
         } else {
             (b.load_models)(kind, config.base_url)
         };
@@ -3343,6 +4137,10 @@ impl SessionPort for Port {
         });
     }
 
+    fn rewind(&self, turn: u32, kind: view::RewindKind) {
+        self.0.rewind_to(turn, kind);
+    }
+
     fn resume(&self, id: Option<String>) {
         let bridge = self.0.clone();
         tokio::spawn(async move {
@@ -3393,17 +4191,32 @@ pub fn merge_pre_approved(from_config: Vec<String>, from_cli: &[String]) -> (Vec
     (names, problems)
 }
 
+/// `hooks::session_start_hooks`'s note, less its lines about the project's own `.marv/config.json`: marv-rs reads that
+/// file through `project_config::ProjectConfig`, whose note already says what it set that was ignored (hooks
+/// included), so those lines would be said twice. What's left is the plugins' problems (#313). The TUI and `-p`.
+pub fn beyond_project_note(refused: Option<String>) -> Option<String> {
+    let rest: Vec<&str> = refused
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.starts_with("This project's .marv/config.json"))
+        .collect();
+    (!rest.is_empty()).then(|| rest.join("\n"))
+}
+
 /// Extra writable sandbox folders (#98): resolved once here (refused entries are problems, never mounts).
 pub fn resolve_writable(config: &[String], home: &Path, root: &Path, config_dir: &Path) -> (Vec<PathBuf>, Vec<String>) {
     let runtime = marv_sandbox::runtime_paths(&marv_sandbox::runtime_env());
     marv_sandbox::resolve_writable(config, home, root, &runtime, Some(config_dir))
 }
 
+#[allow(clippy::too_many_arguments)] // The command line's TUI flags, as `main` parsed them.
 pub async fn run(
     resume: Option<bool>,
     approve: Vec<String>,
     role: Option<String>,
     team: Option<String>,
+    add_dir: Vec<String>,
     model: Option<String>,
     local_model: Option<String>,
     quit: crate::signals::Quit,
@@ -3468,6 +4281,7 @@ pub async fn run(
         },
         None => None,
     };
+    let (styles, style_problems) = (read.styles, read.style_problems);
     // MCP servers start now, in the background; the first request waits for them.
     let (mcp, mcp_problems) = start_mcp(&root, &home, &config_dir, &env);
     let paths = memory_paths(&config_dir, &root);
@@ -3490,8 +4304,17 @@ pub async fn run(
     let (pre_approved, mut approval_problems) = merge_pre_approved(config.approve.clone(), &approve);
     let (writable, writable_problems) = resolve_writable(&config.writable, &home, &root, &config_dir);
     approval_problems.extend(writable_problems);
+    // #307: the folders this project's sessions work in besides it (saved in Marv's config folder, never a project
+    // file), then this run's --add-dir, each checked again; the list as it stands is saved back.
+    let added_store = marv_session::added_dirs::AddedDirs::new(&config_dir, &root);
+    let here = marv_sandbox::roots::HereRules::new(&root);
+    let (added, added_problems) = marv_session::added_dirs::restore(&added_store.read(), &add_dir, &root, &here.rules());
+    if added != added_store.read() {
+        let _ = added_store.save(&added).await;
+    }
     // Where a door's program (gh, herdr) is never taken from: the project and the sandbox's writable folders.
-    let door_outside: Vec<PathBuf> = std::iter::once(root.clone()).chain(writable.iter().cloned()).collect();
+    let door_outside: Vec<PathBuf> =
+        std::iter::once(root.clone()).chain(writable.iter().cloned()).chain(added.iter().cloned()).collect();
     // Whether to offer the github tool (#47): asked of gh once, alongside the rest of startup, since the tool list is
     // fixed for the session. At most 2 s (gh auth status asks GitHub; offline it falls back to gh's hosts.yml). gh is
     // never taken from the project or a sandbox-writable folder (only an absolute PATH entry outside them).
@@ -3562,6 +4385,8 @@ pub async fn run(
         role_problems,
         role,
         team,
+        styles,
+        style_problems,
         project_files,
         project_trust,
         nested_trust,
@@ -3572,6 +4397,8 @@ pub async fn run(
         sandbox_available: marv_sandbox::backend().available(),
         pre_approved,
         writable,
+        added,
+        added_problems,
         approval_problems,
         github,
         sessions: Some(Arc::new(SessionStore::new(config_dir.join("sessions")))),
@@ -3592,6 +4419,7 @@ pub async fn run(
     bridge.watch_mcp();
     // With `mesh.wake` on (#78), a message on a wired inbox starts a turn while Marv is idle.
     bridge.watch_mesh();
+    bridge.watch_wakeups();
     // Wires other processes ask for (`marv mesh wire`, another Marv) wait in the same approval queue, for a person.
     if let Some(mesh) = &mut mesh {
         let person = marv_session::mesh::PersonWires {
@@ -3736,6 +4564,25 @@ mod tests {
         assert_eq!(scopes, ["web"]);
         assert!(problems[0].starts_with("\"approve\" in your config: Unknown --approve scope \"netwrk\""), "{problems:?}");
     }
+
+    /// #175: image files a typed message names as paths (`./` relative to the project, quoted or `\ `-escaped, a
+    /// trailing comma off) are attached once; a bare name, a name that isn't a file, or isn't an image, isn't.
+    #[test]
+    fn typed_image_paths_are_found_in_the_message() {
+        let root = std::env::temp_dir().join(format!("marv-typed-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("shots")).unwrap();
+        for name in ["shots/a.png", "my shot.JPG", "notes.txt"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let found = typed_image_paths(
+            "compare ./shots/a.png, './my shot.JPG' and ./my\\ shot.JPG with ./gone.png, shots/a.png and ./notes.txt",
+            &root,
+        );
+        assert_eq!(found, [root.join("shots/a.png"), root.join("my shot.JPG")]);
+        assert_eq!(resolve_typed_path("file:///tmp/a%20b.png", &root), PathBuf::from("/tmp/a b.png"));
+        assert_eq!(resolve_typed_path("\"/x/y z.png\"", &root), PathBuf::from("/x/y z.png"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     use tokio::sync::mpsc::UnboundedReceiver;
 
     /// Replays one scripted reply per request (Marv's `tests/fake-provider.ts`).
@@ -3864,6 +4711,8 @@ mod tests {
             role_problems: Vec::new(),
             role: None,
             team: None,
+            styles: marv_session::styles::builtin_styles(),
+            style_problems: Vec::new(),
             project_files: ProjectFiles::default(),
             project_trust: TrustStatus::Nothing,
             nested_trust: Arc::default(),
@@ -3874,6 +4723,8 @@ mod tests {
             sandbox_available: false,
             pre_approved: Vec::new(),
             writable: Vec::new(),
+            added: Vec::new(),
+            added_problems: Vec::new(),
             approval_problems: Vec::new(),
             github: false,
             sessions: Some(Arc::new(SessionStore::new(dirs.config.join("sessions")))),
@@ -3918,7 +4769,7 @@ mod tests {
     mod undo {
         use super::*;
 
-        fn repo(dirs: &Dirs) {
+        pub(super) fn repo(dirs: &Dirs) {
             for args in [
                 &["init", "-q", "-b", "main"][..],
                 &["add", "-A"],
@@ -3929,23 +4780,23 @@ mod tests {
         }
 
         /// One reply that reads `path`, then writes it: the edit tools change an existing file only once it's read.
-        fn read_and_write(path: &str, content: &str) -> Vec<ProviderEvent> {
+        pub(super) fn read_and_write(path: &str, content: &str) -> Vec<ProviderEvent> {
             let mut reply = write("w", path, content);
             let arguments = serde_json::json!({ "path": path }).to_string();
             reply.insert(0, ProviderEvent::ToolCall(ToolCall { id: "r".into(), name: "read_file".into(), arguments }));
             reply
         }
 
-        fn note(dirs: &Dirs) -> String {
+        pub(super) fn note(dirs: &Dirs) -> String {
             std::fs::read_to_string(dirs.project.join("notes.txt")).unwrap()
         }
 
-        fn is_message(e: &UiEvent, part: &str) -> bool {
+        pub(super) fn is_message(e: &UiEvent, part: &str) -> bool {
             matches!(e, UiEvent::Message(m) if m.text.contains(part))
         }
 
         /// A bridge whose first turn ("change the note") read notes.txt and wrote it, approved.
-        async fn after_a_turn(dirs: &Dirs) -> (Port, UnboundedReceiver<UiEvent>) {
+        pub(super) async fn after_a_turn(dirs: &Dirs) -> (Port, UnboundedReceiver<UiEvent>) {
             repo(dirs);
             let replies = vec![read_and_write("notes.txt", "buy bread\n"), say("Changed the note.")];
             let (tx, mut rx) = unbounded_channel();
@@ -4024,7 +4875,105 @@ mod tests {
         }
     }
 
+    // #308: /rewind lists the person's messages; the picker's choice goes back, the message returns to the prompt.
+    mod rewind {
+        use super::undo::{after_a_turn, is_message, note, read_and_write, repo};
+        use super::*;
+
+        #[tokio::test]
+        async fn rewind_lists_the_messages_and_going_back_restores_files_and_conversation() {
+            let dirs = Dirs::new();
+            let (port, mut rx) = after_a_turn(&dirs).await;
+            // /fork carries on in a copy; its messages can be gone back to as well.
+            port.run_command("/fork try again".into());
+            let seen = until(&mut rx, |e| is_message(e, "ork")).await;
+            let text = texts(&seen).last().cloned().unwrap_or_default();
+            assert!(text.contains("Forked: you're now in \"try again\""), "{text}");
+            port.run_command("/rewind".into());
+            let seen = until(&mut rx, |e| matches!(e, UiEvent::RewindPoints(_))).await;
+            let Some(UiEvent::RewindPoints(points)) = seen.last() else { unreachable!() };
+            assert_eq!(points.len(), 1);
+            assert_eq!(points[0].text, "change the note");
+            assert_eq!(points[0].files, view::RewindFiles::Restore(1));
+            port.rewind(points[0].turn, view::RewindKind::Both);
+            let seen = until(&mut rx, |e| matches!(e, UiEvent::Rewound(_))).await;
+            let Some(UiEvent::Rewound(rewound)) = seen.last() else { unreachable!() };
+            assert_eq!(rewound.prompt, "change the note");
+            assert!(rewound.transcript.is_empty());
+            assert!(rewound.notice.contains("kept as a session of its own"), "{}", rewound.notice);
+            assert_eq!(note(&dirs), "hi\n");
+        }
+
+        #[tokio::test]
+        async fn refused_during_a_turn() {
+            let dirs = Dirs::new();
+            repo(&dirs);
+            let replies = vec![read_and_write("notes.txt", "x\n"), say("Done.")];
+            let (tx, mut rx) = unbounded_channel();
+            let port = Port(Bridge::start(startup(&dirs, Some(asks()), replies, None), tx).unwrap());
+            port.send("go".into());
+            let seen = until(&mut rx, |e| matches!(e, UiEvent::Approval { .. })).await;
+            let Some(UiEvent::Approval { id, .. }) = seen.last() else { unreachable!() };
+            port.run_command("/rewind".into());
+            let seen = until(&mut rx, |e| is_message(e, "before going back")).await;
+            assert!(!seen.iter().any(|e| matches!(e, UiEvent::RewindPoints(_))));
+            port.run_command("/fork".into());
+            until(&mut rx, |e| is_message(e, "before /fork")).await;
+            port.answer(*id, view::Decision::Yes);
+            until(&mut rx, |e| matches!(e, UiEvent::TurnEnd { .. })).await;
+        }
+    }
+
     // marv-rs #78: an idle Marv starts a turn when a wired inbox gets a message (opt-in `mesh.wake`).
+    /// #327: the TUI fires its own session's due wake-up, with the saved grants only: the woken write that would ask
+    /// the person is refused instead, and no approval ever shows.
+    mod wakeups {
+        use super::undo::is_message;
+        use super::*;
+
+        #[tokio::test]
+        async fn a_due_wake_up_starts_a_turn_that_never_asks() {
+            let dirs = Dirs::new();
+            let replies = vec![write("c1", "new.txt", "x\n"), say("Left the write for you.")];
+            let (tx, mut rx) = unbounded_channel();
+            let port = Port(Bridge::start(startup(&dirs, Some(asks()), replies, None), tx).unwrap());
+            let bridge = port.0.clone();
+            let store = marv_session::schedule::ScheduleStore::new(&dirs.config);
+            let now = marv_session::time::now_ms();
+            store
+                .update(|all| {
+                    all.wakeups.push(marv_session::schedule::Wakeup {
+                        id: "w1".into(),
+                        session: bridge.session.id(),
+                        dir: dirs.project.clone(),
+                        at_ms: now - 1000,
+                        note: "Check CI and merge if green.".into(),
+                        created_ms: now - 60_000,
+                        chain: 0,
+                        held_ms: None,
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            port.run_command("/wakeups".into());
+            until(&mut rx, |e| is_message(e, "w1")).await;
+            bridge.wake_due();
+            let seen = until(&mut rx, |e| matches!(e, UiEvent::TurnEnd { .. })).await;
+            assert!(
+                texts(&seen).iter().any(|t| t.contains("Woken by a wake-up") && t.contains("Check CI")),
+                "{:?}",
+                texts(&seen)
+            );
+            assert!(!seen.iter().any(|e| matches!(e, UiEvent::Approval { .. })), "the woken turn asked the person");
+            assert!(!dirs.project.join("new.txt").exists(), "the write ran without a grant");
+            assert_eq!(store.load().unwrap().wakeups, [], "the wake-up was taken");
+            port.run_command("/wakeups".into());
+            until(&mut rx, |e| is_message(e, "No wake-ups")).await;
+            port.run_command("/wakeups cancel w9".into());
+            until(&mut rx, |e| is_message(e, "No wake-up w9")).await;
+        }
+    }
+
     mod mesh_wake {
         use super::*;
         use marv_mesh::approval::WireRequest;
@@ -4542,8 +5491,10 @@ mod tests {
                 None
             }
             fn stream(&self, history: &[ChatTurn], _options: StreamOptions) -> EventStream {
-                let last =
-                    history.iter().rev().find_map(|t| if let ChatTurn::User { text } = t { Some(text.clone()) } else { None });
+                let last = history
+                    .iter()
+                    .rev()
+                    .find_map(|t| if let ChatTurn::User { text, .. } = t { Some(text.clone()) } else { None });
                 self.seen.lock().unwrap().push(last.unwrap_or_default());
                 let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| say("(script ended)"));
                 let (hold, release) = (!self.held.swap(true, Ordering::SeqCst), self.release.clone());
@@ -5286,7 +6237,10 @@ mod tests {
         std::fs::write(dirs.project.join(".marv/config.json"), planted.to_string()).unwrap();
         let command = format!("echo x >> '{0}'; echo \"queue run $(wc -l < '{0}')\"", count.display());
         let file = FileConfig {
-            hooks: Some(marv_session::hooks::Hooks { session_start: vec![marv_session::hooks::HookCommand::new(command)] }),
+            hooks: Some(marv_session::hooks::Hooks {
+                session_start: vec![marv_session::hooks::HookCommand::new(command)],
+                ..Default::default()
+            }),
             ..asks()
         };
         let (tx, mut rx) = unbounded_channel();
@@ -5468,7 +6422,8 @@ mod tests {
     }
 
     /// #159: Z.ai and ChatGPT are offered when their switch is on (ChatGPT's on and Z.ai's off by default), or when the
-    /// config already uses one; Kimi, Qwen and DeepSeek always. A plan's key goes to its own field.
+    /// config already uses one; Kimi, Qwen and DeepSeek always, and (#276) Anthropic right after OpenRouter. A plan's key
+    /// goes to its own field.
     #[test]
     fn setup_offers_the_plans_behind_their_switches_and_keeps_keys_apart() {
         let ids = |file: Option<&FileConfig>| {
@@ -5476,7 +6431,7 @@ mod tests {
             let ctx = setup_context(SetupStart::Reconfigure, file, &resolve_config(file, &env), &env);
             ctx.presets.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
         };
-        let mut expected = vec![ProviderId::OpenRouter];
+        let mut expected = vec![ProviderId::OpenRouter, ProviderId::Anthropic];
         if marv_provider::offered::ZAI_CODING_PLAN {
             expected.push(ProviderId::Zai);
         }
@@ -5492,6 +6447,10 @@ mod tests {
         let answer = SetupAnswer { provider: ProviderId::Zai, model: "glm-5.3".into(), api_key: Some("zai-new".into()) };
         let next = setup_file(Some(&file), &answer);
         assert_eq!((next.api_key.as_deref(), next.zai_api_key.as_deref()), (Some("sk-or-keep"), Some("zai-new")));
+        let answer =
+            SetupAnswer { provider: ProviderId::Anthropic, model: "claude-opus-5-5".into(), api_key: Some("sk-ant-new".into()) };
+        let next = setup_file(Some(&file), &answer);
+        assert_eq!((next.api_key.as_deref(), next.anthropic_api_key.as_deref()), (Some("sk-or-keep"), Some("sk-ant-new")));
     }
 
     #[test]
@@ -5626,7 +6585,15 @@ mod tests {
 
         let mut map = TurnMap::default();
         let t = || view::Totals { requests: 3, ..Default::default() };
-        let last = || Some(marv_core::Usage { prompt_tokens: 10, completion_tokens: 1, cached_tokens: None, cost: None });
+        let last = || {
+            Some(marv_core::Usage {
+                prompt_tokens: 10,
+                completion_tokens: 1,
+                cached_tokens: None,
+                cost: None,
+                cache_write_tokens: None,
+            })
+        };
         map_event(SessionEvent::Loop(LoopEvent::ToolStart { call, label: "general-purpose · fix".into() }), &mut map, &t, &last);
         let out = map_event(
             SessionEvent::Subagent { call_id: "a1".into(), event: LoopEvent::Usage(Default::default(), Default::default()) },

@@ -115,6 +115,7 @@ pub fn sandboxed_options(run: &FormatRun) -> RunOptions {
         forwards: Vec::new(),
         // Like the checks: the formatter's own exit code, no pipe check (#81).
         pipe_check: false,
+        private_env: marv_sandbox::PrivateEnv::default(),
     }
 }
 
@@ -286,7 +287,9 @@ pub async fn after_write(ctx: &ToolContext, shown: &str, absolute: &Path, wrote:
     // Never through a symlinked file either: the sandbox can't bind the one writable file on a link (bubblewrap
     // refuses), so the run could only fail and hand the model bubblewrap's error as a formatter failure.
     let link = std::fs::symlink_metadata(absolute).is_ok_and(|m| m.file_type().is_symlink());
+    // An added folder's file (#307) isn't the project's: the project's formatter never runs on it.
     let protected = link
+        || crate::files::added_root(ctx, absolute).is_some()
         || crate::edit_file::protected_target(shown, ctx).is_some()
         || absolute.file_name().is_some_and(|name| name.to_str() == Some("package.json"));
     if protected {
@@ -792,6 +795,7 @@ pub(crate) mod testing {
                         env: None,
                         forwards: vec![],
                         pipe_check: false,
+                        private_env: marv_sandbox::PrivateEnv::default(),
                     },
                     &marv_sandbox::Sandbox::from_env(false),
                     &cancel,

@@ -91,6 +91,11 @@ pub enum CommandAction {
     },
     Clear,
     Setup,
+    /// `/skills add [<set>]`: install a skill set built into Marv (`bundled_skills`) into `~/.marv/skills`.
+    AddSkills {
+        set: Option<String>,
+        force: bool,
+    },
     /// With an id: switch straight to it. Without: open the model picker.
     Model {
         id: Option<String>,
@@ -103,6 +108,10 @@ pub enum CommandAction {
     },
     Yolo {
         on: bool,
+    },
+    /// #303: `/mode plan` or `/mode default` (shift+tab in the TUI cycles them); `None`: show the mode.
+    Mode {
+        mode: Option<crate::session::SessionMode>,
     },
     Trajectories {
         on: bool,
@@ -122,14 +131,41 @@ pub enum CommandAction {
     },
     /// Show the last turn's changes and, on a yes, put its files back (#16).
     Undo,
+    /// #308: pick one of your earlier messages and go back to it (the conversation, the files, or both).
+    Rewind,
+    /// #308: carry on in a copy of this session (the original stays, for /resume).
+    Fork {
+        title: Option<String>,
+    },
     /// The step limit: set it (0 never asks). Showing it is a `Print`.
     Steps {
         every: u32,
     },
+    /// `/style <name>` (#310): switch the session's output style (`MarvSession::set_style`). Listing them is a `Print`.
+    Style {
+        name: String,
+    },
     McpTrust,
+    /// `/add-dir <path>` (#307): add a folder to the session (`crate::MarvSession::add_dir`); without a path, list them.
+    AddDir {
+        path: Option<String>,
+    },
+    /// `/wakeups` (#327): list this conversation's wake-ups (`cancel: None`), or cancel one by id or all
+    /// (`Some("all")`).
+    Wakeups {
+        cancel: Option<String>,
+    },
+    /// `/remove-dir <path>` (#307): take an added folder out of the session.
+    RemoveDir {
+        path: String,
+    },
     /// `/trust`: use the project's instruction files, skills and agent types as the person's own
     /// (`crate::project_trust`), from the next start.
     TrustProject,
+    /// `/image <path>` (#175): read the image and put it on the prompt, to go with the next message.
+    AttachImage {
+        path: String,
+    },
     McpAdd {
         args: String,
     },
@@ -160,6 +196,8 @@ pub enum CommandAction {
         text: String,
     },
     Memory,
+    /// `/context` (#311): the client shows [`crate::context::context_report`] of the session's breakdown.
+    Context,
     Compact {
         focus: Option<String>,
     },
@@ -199,12 +237,18 @@ pub enum CommandAction {
     Processes {
         stop: String,
     },
+    /// #319: stop one of the main agent's running subagents (`/agents stop <id>`).
+    StopSubagent {
+        id: String,
+    },
     /// marv-rs #74: the panes the Herdr door opened. Neither set: list them; `read`: a peer's last lines; `stop`: ask
     /// it to leave and close its pane (its worktree stays).
     Peers {
         read: Option<String>,
         stop: Option<String>,
     },
+    /// `/plugin …` (#313): the client runs it (`crate::plugins`); `add` shows the plugin and asks first.
+    Plugin(crate::plugins::PluginCommand),
     /// The user ran a skill: `/<name> <args>`.
     Skill {
         name: String,
@@ -241,6 +285,9 @@ pub struct CommandContext<'a> {
     pub agents: &'a [AgentType],
     pub agent_problems: &'a [String],
     pub skill_problems: &'a [String],
+    /// The session's output styles and the active one's name, for `/style` (#310).
+    pub styles: &'a [crate::styles::OutputStyle],
+    pub style: &'a str,
     /// MCP servers as they are now, and config problems.
     pub mcp: Option<(&'a [McpServerStatus], &'a [String])>,
     pub trajectories_path: Option<String>,
@@ -265,6 +312,8 @@ pub struct CommandContext<'a> {
     pub role: Option<&'a crate::roles::Role>,
     /// The diagnostics checkers' states and this project's check cache, for `/diagnostics` (#187).
     pub diagnostics: Option<&'a DiagnosticsInfo>,
+    /// #319: the subagents the session keeps (running and recently finished), for `/agents`.
+    pub subagents: &'a [crate::background::SubagentInfo],
 }
 
 pub struct Command {
@@ -276,6 +325,9 @@ pub struct Command {
     pub description: &'static str,
     pub run: fn(&str, &CommandContext) -> CommandAction,
 }
+
+/// `/wakeups` with anything else after it.
+pub const WAKEUPS_USAGE: &str = "Usage: /wakeups, /wakeups cancel <id>, or /wakeups cancel all";
 
 fn on_off(args: &str, usage: &str) -> Result<Option<bool>, CommandAction> {
     match args.to_lowercase().as_str() {
@@ -376,10 +428,23 @@ pub fn commands() -> &'static [Command] {
             },
         },
         Command {
+            name: "context",
+            while_busy: true,
+            description: "Show what fills the context window",
+            run: |_, _| CommandAction::Context,
+        },
+        Command {
             name: "agents",
             while_busy: true,
-            description: "List the subagent types Marv can start",
-            run: |_, ctx| markdown(agents_text(ctx.agents, ctx.agent_problems)),
+            description: "The subagent types Marv can start, and the subagents running now (/agents stop <id>)",
+            run: |args, ctx| {
+                let words: Vec<&str> = args.split_whitespace().collect();
+                match words[..] {
+                    [] => markdown(agents_text(ctx.agents, ctx.agent_problems, ctx.subagents)),
+                    ["stop", id] => CommandAction::StopSubagent { id: id.to_string() },
+                    _ => error("Usage: /agents, or /agents stop <id>"),
+                }
+            },
         },
         Command {
             name: "role",
@@ -390,8 +455,27 @@ pub fn commands() -> &'static [Command] {
         Command {
             name: "skills",
             while_busy: true,
-            description: "List the skills Marv can use",
-            run: |_, ctx| markdown(skills_text(ctx.skills, ctx.skill_problems)),
+            description: "List the skills Marv can use (/skills add docs adds Marv's skills for Word, Excel, PowerPoint and PDF files)",
+            run: |args, ctx| {
+                let words: Vec<&str> = args.split_whitespace().collect();
+                let force = words.contains(&"--force");
+                let words: Vec<&str> = words.into_iter().filter(|w| *w != "--force").collect();
+                match words.as_slice() {
+                    [] if !force => markdown(skills_text(ctx.skills, ctx.skill_problems)),
+                    ["add"] => CommandAction::AddSkills { set: None, force },
+                    ["add", set] => CommandAction::AddSkills { set: Some(set.to_string()), force },
+                    _ => error("Usage: /skills, or /skills add <set> [--force] (/skills add lists the sets)"),
+                }
+            },
+        },
+        Command {
+            name: "plugin",
+            while_busy: true,
+            description: "Installed plugins: skills, commands, agents, hooks and MCP servers in one package (/plugin add, remove, enable, disable, marketplace)",
+            run: |args, _| match crate::plugins::parse_command(args) {
+                Some(command) => CommandAction::Plugin(command),
+                None => error(crate::plugins::USAGE),
+            },
         },
         Command {
             name: "sandbox",
@@ -415,6 +499,18 @@ pub fn commands() -> &'static [Command] {
             },
         },
         Command {
+            name: "mode",
+            while_busy: true,
+            description: "Plan mode: explore read-only and approve a plan before any change (/mode plan, /mode default; shift+tab switches)",
+            run: |args, _| match args.trim() {
+                "" => CommandAction::Mode { mode: None },
+                name => match crate::session::SessionMode::parse(name) {
+                    Some(mode) => CommandAction::Mode { mode: Some(mode) },
+                    None => error("Usage: /mode, /mode plan, or /mode default"),
+                },
+            },
+        },
+        Command {
             name: "permissions",
             // Only shows: the palette may run it while a reply streams.
             while_busy: true,
@@ -434,6 +530,36 @@ pub fn commands() -> &'static [Command] {
                         markdown(crate::permissions::permissions_text(p, Some(saved), ctx.mcp.map(|m| m.0)))
                     }
                 }
+            },
+        },
+        Command {
+            name: "wakeups",
+            // Only reads or edits Marv's own schedule file, never the conversation: fine while a reply streams.
+            while_busy: true,
+            description: "The wake-ups Marv set to check back later (/wakeups cancel <id>, /wakeups cancel all)",
+            run: |args, _| {
+                let mut words = args.split_whitespace();
+                match (words.next(), words.next(), words.next()) {
+                    (None, _, _) => CommandAction::Wakeups { cancel: None },
+                    (Some("cancel"), Some(id), None) => CommandAction::Wakeups { cancel: Some(id.to_string()) },
+                    _ => error(WAKEUPS_USAGE),
+                }
+            },
+        },
+        Command {
+            name: "add-dir",
+            // It changes what the next turn's tools reach and what's saved: never under a running reply.
+            while_busy: false,
+            description: "Work in another folder too (/add-dir <path>; /add-dir lists them)",
+            run: |args, _| CommandAction::AddDir { path: Some(args.trim().to_string()).filter(|a| !a.is_empty()) },
+        },
+        Command {
+            name: "remove-dir",
+            while_busy: false,
+            description: "Stop working in an added folder (/remove-dir <path>)",
+            run: |args, _| match args.trim() {
+                "" => error("Usage: /remove-dir <path> (/add-dir lists the added folders)"),
+                path => CommandAction::RemoveDir { path: path.to_string() },
             },
         },
         Command {
@@ -621,6 +747,24 @@ pub fn commands() -> &'static [Command] {
             },
         },
         Command {
+            name: "rewind",
+            while_busy: false,
+            description: "Go back to an earlier message: the conversation, the files, or both (Esc Esc)",
+            run: |args, _| {
+                if args.trim().is_empty() {
+                    CommandAction::Rewind
+                } else {
+                    error("Usage: /rewind (then pick the message to go back to)")
+                }
+            },
+        },
+        Command {
+            name: "fork",
+            while_busy: false,
+            description: "Carry on in a copy of this session; the original stays for /resume (/fork <title>)",
+            run: |args, _| CommandAction::Fork { title: (!args.trim().is_empty()).then(|| args.trim().to_string()) },
+        },
+        Command {
             name: "checkpoints",
             while_busy: false,
             description: "Snapshots before each turn's changes, for /undo (/checkpoints on, /checkpoints off)",
@@ -670,10 +814,25 @@ pub fn commands() -> &'static [Command] {
             },
         },
         Command {
+            name: "style",
+            while_busy: true,
+            description: "Show or switch the output style (/style general for research and writing, /style default for code)",
+            run: |args, ctx| style_command(args, ctx),
+        },
+        Command {
             name: "trust",
             while_busy: false,
             description: "Use this project's instructions, skills and agent types as yours (from the next start)",
             run: |_, _| CommandAction::TrustProject,
+        },
+        Command {
+            name: "image",
+            while_busy: true,
+            description: "Attach an image to your next message (/image <path>; ctrl+v pastes one from the clipboard)",
+            run: |args, _| match args.trim() {
+                "" => error("Usage: /image <path to a PNG, JPEG, WebP or GIF file>"),
+                path => CommandAction::AttachImage { path: path.to_string() },
+            },
         },
         Command { name: "clear", while_busy: false, description: "Clear the conversation", run: |_, _| CommandAction::Clear },
         Command { name: "exit", while_busy: false, description: "Quit Marv", run: |_, _| CommandAction::Exit },
@@ -786,6 +945,48 @@ pub fn run_command(input: &str, ctx: &CommandContext) -> CommandAction {
     error(format!("Unknown command: /{name}. Type /help for a list."))
 }
 
+/// `/style` (#310): no name lists the styles; a name switches to it (from the next turn, if one is running).
+fn style_command(args: &str, ctx: &CommandContext) -> CommandAction {
+    let name = args.trim();
+    if name.is_empty() {
+        return markdown(styles_text(ctx.styles, ctx.style));
+    }
+    match crate::styles::find_style(ctx.styles, name) {
+        Some(style) => CommandAction::Style { name: style.name.clone() },
+        None => error(format!(
+            "There's no output style named \"{}\". /style lists them; add your own in ~/.marv/styles/<name>.md.",
+            printable(name)
+        )),
+    }
+}
+
+/// The styles as `/style` lists them, the active one marked.
+pub fn styles_text(styles: &[crate::styles::OutputStyle], active: &str) -> String {
+    let mut lines = vec![format!("Output style: **{}**", printable(active)), String::new()];
+    for style in styles {
+        let mark = if style.name == active { " (active)" } else { "" };
+        let source = match style.source {
+            crate::styles::StyleSource::BuiltIn => String::new(),
+            other => format!(" · {}", other.label()),
+        };
+        lines.push(format!("- `{}`{mark}{source}: {}", printable(&style.name), printable(&style.description)));
+    }
+    lines.push(String::new());
+    lines.push(
+        "Switch with /style <name>; it applies from the next message and costs one prompt-cache miss. Set \"style\" in your config to start with one. Your own styles go in ~/.marv/styles/<name>.md (Claude Code's format).".into(),
+    );
+    lines.join("\n")
+}
+
+/// What switching to `name` says (#310).
+pub fn style_switched(name: &str, during_turn: bool) -> String {
+    let when = if during_turn { "from the next message" } else { "from your next message" };
+    format!(
+        "Output style: {}, {when}, for this session. The model's instructions changed, so the next request isn't cached once. Set \"style\" in your config to keep it.",
+        printable(name)
+    )
+}
+
 pub fn help_text() -> String {
     let width = commands().iter().map(|c| c.name.len()).max().unwrap_or(0) + 2;
     let mut lines = vec!["Commands:".to_string()];
@@ -796,6 +997,7 @@ pub fn help_text() -> String {
             "Shortcuts:",
             "  ↑/↓       input history",
             "  esc       stop a reply or tool",
+            "  esc esc   go back to an earlier message (/rewind), with an empty prompt",
             "  ctrl+k    command palette: commands, skills, settings and keys",
             "  ctrl+o    show subagents' steps and whole diffs",
             "  ctrl+p    background processes: commands, addresses, live output (or click \"N running\")",
@@ -1350,6 +1552,7 @@ fn skills_text(skills: &[LoadedSkill], problems: &[String]) -> String {
                         (Some(link), _) => format!(" *(personal: {})*", printable(link)),
                         (None, SkillSource::Personal) => " *(personal)*".to_string(),
                         (None, SkillSource::Project) => String::new(),
+                        (None, SkillSource::Plugin) => " *(plugin)*".to_string(),
                     };
                     format!("- `/{}`: {}{note}", s.skill.name, printable(&s.skill.description))
                 })
@@ -1364,7 +1567,7 @@ fn skills_text(skills: &[LoadedSkill], problems: &[String]) -> String {
     parts.join("\n\n")
 }
 
-fn agents_text(agents: &[AgentType], problems: &[String]) -> String {
+fn agents_text(agents: &[AgentType], problems: &[String], subagents: &[crate::background::SubagentInfo]) -> String {
     let list = agents
         .iter()
         .map(|a| {
@@ -1386,6 +1589,27 @@ fn agents_text(agents: &[AgentType], problems: &[String]) -> String {
         parts.push("**Couldn't load:**".into());
         parts.push(problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"));
     }
+    // #319: what runs now, and the finished ones the model can still send a follow-up to.
+    if !subagents.is_empty() {
+        parts.push("**This session's subagents** (`/agents stop <id>` stops a running one):".into());
+        parts.push(
+            subagents
+                .iter()
+                .rev()
+                .map(|a| {
+                    let state = match (a.running, a.background) {
+                        (true, true) => "running in the background",
+                        (true, false) => "running",
+                        (false, _) => "finished",
+                    };
+                    let line =
+                        if a.running && !a.line.is_empty() { format!(" · {}", printable(&a.line)) } else { String::new() };
+                    format!("- `{}` {} *({state})*{line}", a.id, printable(&a.label))
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
     parts.join("\n\n")
 }
 
@@ -1395,6 +1619,15 @@ pub fn role_text(role: Option<&crate::roles::Role>) -> String {
         Some(role) => role.summary(),
         None => "This chat has no role. Start one with marv --role <name> (or pick a role for a new desktop chat); roles are files in .marv/roles/ or ~/.marv/roles/, plus the built-in coordinator and worker.".into(),
     }
+}
+
+/// `/add-dir` without a path (#307): the session's added folders, or how to add one.
+pub fn added_dirs_text(dirs: &[std::path::PathBuf], home: &std::path::Path) -> String {
+    if dirs.is_empty() {
+        return "No folders added. /add-dir <path> adds one: Marv can then read and change files there, and sandboxed commands can write there. It's saved for this project.".into();
+    }
+    let shown: Vec<String> = dirs.iter().map(|d| format!("- {}", printable(&crate::paths::shorten_home(d, home)))).collect();
+    format!("Added folders (saved for this project; /remove-dir <path> drops one):\n{}", shown.join("\n"))
 }
 
 #[cfg(test)]
@@ -1419,6 +1652,7 @@ mod tests {
     fn with<R>(f: impl FnOnce(&CommandContext) -> R) -> R {
         let config =
             resolve_config(None, &Env::from([("OPENROUTER_API_KEY".to_string(), "sk-or-v1-abcdefghijklmnop-wxyz".to_string())]));
+        let styles = crate::styles::builtin_styles();
         let ctx = CommandContext {
             config: &config,
             config_path: "~/.marv/config.json".into(),
@@ -1426,6 +1660,8 @@ mod tests {
             agents: &[],
             agent_problems: &[],
             skill_problems: &[],
+            styles: &styles,
+            style: "default",
             mcp: None,
             trajectories_path: None,
             usage: None,
@@ -1439,8 +1675,54 @@ mod tests {
             permissions: None,
             role: None,
             diagnostics: None,
+            subagents: &[],
         };
         f(&ctx)
+    }
+
+    /// #310: `/style` lists the styles with the active one marked; `/style <name>` switches, an unknown name doesn't.
+    #[test]
+    fn style_lists_and_switches() {
+        with(|ctx| {
+            let CommandAction::Print { text, is_error: false, markdown: true } = run_command("/style", ctx) else { panic!() };
+            assert!(text.starts_with("Output style: **default**"), "{text}");
+            assert!(text.contains("- `default` (active): ") && text.contains("- `general`: ") && text.contains("- `explain`: "));
+            assert!(text.contains("one prompt-cache miss"), "{text}");
+            assert_eq!(run_command("/style General", ctx), CommandAction::Style { name: "general".into() });
+            let CommandAction::Print { text, is_error: true, .. } = run_command("/style poems", ctx) else { panic!() };
+            assert!(text.contains("no output style named \"poems\""), "{text}");
+            assert!(commands().iter().find(|c| c.name == "style").unwrap().while_busy);
+        });
+    }
+
+    /// #313: `/plugin` parses to an action the client runs.
+    #[test]
+    fn plugin_parses_its_subcommands() {
+        use crate::plugins::PluginCommand;
+        with(|ctx| {
+            assert_eq!(run_command("/plugin", ctx), CommandAction::Plugin(PluginCommand::List));
+            assert_eq!(
+                run_command("/plugin add kit@tools", ctx),
+                CommandAction::Plugin(PluginCommand::Add { source: "kit@tools".into(), yes: false })
+            );
+            assert!(matches!(run_command("/plugin frobnicate", ctx), CommandAction::Print { is_error: true, .. }));
+        });
+    }
+
+    /// #309: `/skills add` installs a built-in skill set (the TUI does the writing).
+    #[test]
+    fn skills_add_names_a_set() {
+        with(|ctx| {
+            assert!(matches!(run_command("/skills", ctx), CommandAction::Print { is_error: false, markdown: true, .. }));
+            assert_eq!(run_command("/skills add", ctx), CommandAction::AddSkills { set: None, force: false });
+            assert_eq!(
+                run_command("/skills add docs --force", ctx),
+                CommandAction::AddSkills { set: Some("docs".into()), force: true }
+            );
+            for bad in ["/skills remove docs", "/skills add a b", "/skills --force"] {
+                assert!(matches!(run_command(bad, ctx), CommandAction::Print { is_error: true, .. }), "{bad}");
+            }
+        });
     }
 
     /// #187: `/diagnostics` per language, `clear`, and the status with each checker's state and the cache.
@@ -1497,6 +1779,17 @@ mod tests {
             assert!(text.contains("- rust: on (cargo check: not installed (Marv doesn't install toolchains))"), "{text}");
             assert!(text.contains("- go: off") && text.contains("(off for go)"), "{text}");
             assert!(text.contains("/home/me/.cache/marv/checks/repo-abc (3.0 GB;"), "{text}");
+        });
+    }
+
+    #[test]
+    fn wakeups_lists_or_cancels() {
+        with(|ctx| {
+            assert_eq!(run_command("/wakeups", ctx), CommandAction::Wakeups { cancel: None });
+            assert_eq!(run_command("/wakeups cancel w1a2b3", ctx), CommandAction::Wakeups { cancel: Some("w1a2b3".into()) });
+            assert_eq!(run_command("/wakeups cancel all", ctx), CommandAction::Wakeups { cancel: Some("all".into()) });
+            assert_eq!(run_command("/wakeups cancel", ctx), error(WAKEUPS_USAGE));
+            assert_eq!(run_command("/wakeups now", ctx), error(WAKEUPS_USAGE));
         });
     }
 
@@ -1713,7 +2006,9 @@ mod tests {
     #[test]
     fn only_commands_that_show_something_or_set_from_the_next_turn_run_during_a_reply() {
         let busy: Vec<&str> = commands().iter().filter(|c| c.while_busy).map(|c| c.name).collect();
-        for name in ["undo", "clear", "resume", "compact", "setup", "model", "mcp", "exit", "good", "trajectories"] {
+        for name in
+            ["undo", "rewind", "fork", "clear", "resume", "compact", "setup", "model", "mcp", "exit", "good", "trajectories"]
+        {
             assert!(!busy.contains(&name), "/{name} needs an idle session");
         }
         for name in ["help", "cost", "config", "yolo", "think", "steps"] {
@@ -1862,6 +2157,10 @@ mod tests {
         with(|ctx| {
             assert_eq!(run_command("/undo", ctx), CommandAction::Undo);
             assert!(matches!(run_command("/undo 3", ctx), CommandAction::Print { is_error: true, .. }));
+            assert_eq!(run_command("/rewind", ctx), CommandAction::Rewind);
+            assert!(matches!(run_command("/rewind 3", ctx), CommandAction::Print { is_error: true, .. }));
+            assert_eq!(run_command("/fork", ctx), CommandAction::Fork { title: None });
+            assert_eq!(run_command("/fork  try b ", ctx), CommandAction::Fork { title: Some("try b".into()) });
             assert_eq!(run_command("/checkpoints off", ctx), CommandAction::Checkpoints { on: false });
             assert_eq!(run_command("/checkpoints on", ctx), CommandAction::Checkpoints { on: true });
             let CommandAction::Print { text, is_error: false, .. } = run_command("/checkpoints", ctx) else { panic!() };
