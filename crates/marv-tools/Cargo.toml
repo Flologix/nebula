@@ -44,7 +44,7 @@ encoding_rs = "0.8"
 # Content hashes of the files a session has seen (`file_versions`).
 # read_file on documents (`documents`): PDF text, and the zip + XML inside .docx/.xlsx/.pptx/.odt.
 pdf-extract = "0.12.1"
-quick-xml = "0.37"
+quick-xml = "0.41"
 # `codemod` (#326): ast-grep's matcher and rule format, and only the grammars `codemod::LANGUAGES` names (each is a
 # large C table in the binary; ast-grep's default builds in ~28: C++ alone would add ~3.5 MB).
 ast-grep-core = { version = "0.51.3", optional = true }

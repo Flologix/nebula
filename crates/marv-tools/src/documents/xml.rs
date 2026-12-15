@@ -86,19 +86,41 @@ fn unescape(raw: &str) -> String {
 }
 
 /// Calls `f` for each event of `xml` (named `part` in errors) until the end, or until `f` says stop (false).
+///
+/// A run of text is one [`Ev::Text`]: since quick-xml 0.38 an entity reference (`&lt;`, `&#65;`) is an event of its
+/// own between the text around it, so text and references are joined here before `f` sees them (else `a &lt; b` came
+/// out as `a ` and ` b`, the `<` dropped).
 pub fn walk(xml: &str, part: &str, mut f: impl FnMut(Ev) -> bool) -> Result<(), String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
+    let mut text: Option<String> = None;
     loop {
         let ev = match reader.read_event().map_err(|e| format!("{part} inside it isn't valid XML ({e}); is the file damaged?"))? {
-            Event::Start(e) => open(&e, false),
-            Event::Empty(e) => open(&e, true),
-            Event::End(e) => Ev::Close(e.local_name().as_ref().to_vec()),
-            Event::Text(t) => Ev::Text(unescape(&String::from_utf8_lossy(&t))),
-            Event::CData(t) => Ev::Text(String::from_utf8_lossy(&t).into_owned()),
-            Event::Eof => return Ok(()),
+            Event::Text(t) => {
+                text.get_or_insert_with(String::new).push_str(&unescape(&String::from_utf8_lossy(&t)));
+                continue;
+            }
+            Event::GeneralRef(r) => {
+                let reference = format!("&{};", String::from_utf8_lossy(&r));
+                text.get_or_insert_with(String::new).push_str(&unescape(&reference));
+                continue;
+            }
+            Event::CData(t) => {
+                text.get_or_insert_with(String::new).push_str(&String::from_utf8_lossy(&t));
+                continue;
+            }
+            Event::Start(e) => Some(open(&e, false)),
+            Event::Empty(e) => Some(open(&e, true)),
+            Event::End(e) => Some(Ev::Close(e.local_name().as_ref().to_vec())),
+            Event::Eof => None,
             _ => continue,
         };
+        if let Some(run) = text.take()
+            && !f(Ev::Text(run))
+        {
+            return Ok(());
+        }
+        let Some(ev) = ev else { return Ok(()) };
         if !f(ev) {
             return Ok(());
         }
