@@ -546,8 +546,10 @@ async fn a_silent_peer_greys_then_drops() {
     let alpha = marv("alpha", mesh.path(), "/work/alpha", timings);
     alpha.radio.turn_on().await;
     let mut probe = Probe::new(mesh.path(), "probe", "alpha");
-    assert_eq!(answered(&probe.join(json!({"from": "probe", "presence": presence("probe", "working")}))), "ok");
+    // Timed from before the join is sent: alpha's clock starts when it receives it, and a busy machine can answer
+    // well after that (CI saw the drop "early" when this was taken after the answer).
     let joined = Instant::now();
+    assert_eq!(answered(&probe.join(json!({"from": "probe", "presence": presence("probe", "working")}))), "ok");
     until("probe working", 5, || alpha.radio.roster().first().is_some_and(|e| e.state == RosterState::Working)).await;
     until("probe silent", 5, || alpha.radio.roster().first().is_some_and(|e| e.state == RosterState::Silent)).await;
     assert!(joined.elapsed() >= Duration::from_millis(400));
