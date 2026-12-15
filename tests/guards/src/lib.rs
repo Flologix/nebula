@@ -17,7 +17,7 @@
 //! - `tests/services.rs`: services (a chat the person granted runs yolo's set, nothing past it, only in a turn a
 //!   rule's message started; only the person makes a grant; limits, logging without input, never to a model);
 //! - `tests/web.rs`: what a reader doesn't see never reaches the model (hidden text in web pages);
-//! - `tests/images.rs`: images (not built yet: ignored);
+//! - `tests/images.rs`: images (#175); `tests/python.rs`: the python tool's figures, their one exception (#321);
 //! - `tests/github.rs`, `tests/host.rs`: the doors out of the sandbox (Marv #47, #52): what gh can never do, what
 //!   asks, tokens kept out of everything; host commands asked every time and only where someone approves each one.
 //! - `tests/herdr.rs`: the Herdr door (#74): the sandbox can't reach Herdr, reads fenced and tainting, commands and
@@ -168,9 +168,11 @@ pub fn sandbox_with_home(home: &Path) -> Sandbox {
         mesh_socket: None,
         hidden: Vec::new(),
         writable: Vec::new(),
+        added: Vec::new(),
         config_dir: Some(home.join(".marv")),
         scratch: None,
         assume_backend: false,
+        permits: Default::default(),
     }
 }
 
@@ -304,6 +306,29 @@ impl marv_provider::Provider for Scripted {
         self.requests.lock().unwrap().push((history.to_vec(), options));
         let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| say("(script ended)"));
         Box::pin(futures::stream::iter(reply))
+    }
+}
+
+/// Two scripted models in one: requests whose first message contains `marker` (a subagent's prompt) go to `sub`, the
+/// rest to `parent`. For subagents that run alongside their parent (#319's background ones), where one script's order
+/// would be a race.
+pub struct Routed {
+    pub parent: Arc<Scripted>,
+    pub sub: Arc<Scripted>,
+    pub marker: &'static str,
+}
+
+impl marv_provider::Provider for Routed {
+    fn name(&self) -> &str {
+        "scripted"
+    }
+    fn context_length(&self) -> Option<u64> {
+        None
+    }
+    fn stream(&self, history: &[marv_core::ChatTurn], options: marv_provider::StreamOptions) -> marv_provider::EventStream {
+        let is_sub = matches!(history.first(), Some(marv_core::ChatTurn::User { text, .. }) if text.contains(self.marker));
+        let to: &Scripted = if is_sub { &self.sub } else { &self.parent };
+        marv_provider::Provider::stream(to, history, options)
     }
 }
 
@@ -476,4 +501,60 @@ pub fn callers_outside_the_shells(names: &[&str], defined_in: &[&str]) -> Vec<St
     }
     found.sort();
     found
+}
+
+// ---- a PNG made by hand (the guards don't link an image encoder): images.rs, python.rs ----
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    let mut body = kind.to_vec();
+    body.extend_from_slice(data);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+    out
+}
+
+/// An RGBA PNG of `w`×`h` pixels, its IHDR claiming `claimed` (a lying header), with a `tEXt` chunk holding `text`.
+pub fn png(w: u32, h: u32, claimed: (u32, u32), text: &str) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = claimed.0.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&claimed.1.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    out.extend(chunk(b"IHDR", &ihdr));
+    out.extend(chunk(b"tEXt", format!("Comment\0{text}").as_bytes()));
+    let mut raw = Vec::new();
+    for _ in 0..h {
+        raw.push(0);
+        raw.extend(std::iter::repeat_n(0x80u8, w as usize * 4));
+    }
+    // zlib with stored (uncompressed) deflate blocks.
+    let mut zlib = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, block) in blocks.iter().enumerate() {
+        zlib.push(u8::from(i + 1 == blocks.len()));
+        let len = block.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &raw {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    out.extend(chunk(b"IDAT", &zlib));
+    out.extend(chunk(b"IEND", &[]));
+    out
 }

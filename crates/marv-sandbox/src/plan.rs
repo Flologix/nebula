@@ -60,6 +60,9 @@ pub struct Plan {
     /// `false`: read-only): a worktree's own git folder writable again inside the read-only `worktrees/` folder of the
     /// repository's `.git`, with its pointers read-only inside that (`git_guard::git_write_guard`). Bubblewrap only.
     pub on_top_then: Vec<(PathBuf, bool)>,
+    /// The session's added folders (#307) among [`Plan::writable`]: second project roots, whose protected names
+    /// Seatbelt denies by name as it does the project's (bubblewrap mounts what exists, through `read_only_on_top`).
+    pub added: Vec<PathBuf>,
     /// Paths inside the project that don't exist yet and must stay that way: each gets an empty read-only folder
     /// (a project without `.git`, so a command can't create a repository whose config git would run outside). bwrap
     /// leaves the empty mount point behind; [`SandboxBackend::after`] removes it.

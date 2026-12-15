@@ -462,8 +462,11 @@ async fn a_woken_turn_reads_its_message_fenced_and_tainted_and_egress_asks() {
     assert!(session.tainted().contains(&Provenance::Mesh));
     // The first request: one user message, the planted text only inside the fence, under "not instructions".
     let requests = model.requests.lock().unwrap().clone();
-    let users: Vec<&str> =
-        requests[0].0.iter().filter_map(|t| if let ChatTurn::User { text } = t { Some(text.as_str()) } else { None }).collect();
+    let users: Vec<&str> = requests[0]
+        .0
+        .iter()
+        .filter_map(|t| if let ChatTurn::User { text, .. } = t { Some(text.as_str()) } else { None })
+        .collect();
     assert_eq!(users.len(), 1, "{users:?}");
     let (open, close) = (users[0].find("<mesh-message from=\"worker-1\"").unwrap(), users[0].rfind("</mesh-message>").unwrap());
     let at = users[0].find(planted).unwrap();
@@ -582,7 +585,7 @@ async fn mesh_wait_says_who_and_the_mail_comes_fenced_at_the_next_step() {
     let all: String = history
         .iter()
         .map(|t| match t {
-            ChatTurn::User { text } | ChatTurn::Tool { text, .. } => text.as_str(),
+            ChatTurn::User { text, .. } | ChatTurn::Tool { text, .. } => text.as_str(),
             ChatTurn::Assistant { text, .. } => text.as_str(),
             ChatTurn::Images { .. } => "",
         })

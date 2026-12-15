@@ -105,10 +105,12 @@ use crate::ui::command_palette::{self, CommandPalette, PaletteOutcome};
 use crate::ui::markdown::StreamLexer;
 use crate::ui::martian::MartianAnimation;
 use crate::ui::message_view;
+use crate::ui::needs_you;
 use crate::ui::plan_view::{self, PLAN_MIN_WINDOW};
 use crate::ui::process_panel::{ProcessKey, ProcessPanel};
 use crate::ui::prompt_input::{self, PromptInput, PromptOutcome};
 use crate::ui::radio_view::{self, RadioPanel};
+use crate::ui::rewind_picker::{RewindOutcome, RewindPicker};
 use crate::ui::scroll_view::ScrollView;
 use crate::ui::session_picker::{PickerOutcome, SessionPicker};
 use crate::ui::setup::{Setup, SetupOutcome};
@@ -188,6 +190,31 @@ pub const STEP_ENDS: [&str; 7] = ["assistant", "tool_start", "tool_skipped", "cu
 
 /// Said when `/resume` would swap a session in under a running turn.
 const WORKING: &str = "Marv is working: stop the current turn (Esc) before resuming another session.";
+
+/// Esc again within this long, idle at an empty prompt, opens `/rewind` (#308).
+const DOUBLE_ESC: Duration = Duration::from_millis(600);
+
+/// What sits in the prompt's place and takes the keyboard: `/resume`'s sessions, or `/rewind`'s messages (#308).
+enum Picker {
+    Sessions(SessionPicker),
+    Rewind(RewindPicker),
+}
+
+impl Picker {
+    fn height(&self) -> u16 {
+        match self {
+            Self::Sessions(p) => p.height(),
+            Self::Rewind(p) => p.height(),
+        }
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        match self {
+            Self::Sessions(p) => p.render(area, buf),
+            Self::Rewind(p) => p.render(area, buf),
+        }
+    }
+}
 
 /// The earliest of several optional wake-up times: what the loop sleeps until.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -311,11 +338,15 @@ impl Turn {
 pub struct App {
     port: Arc<dyn SessionPort>,
     events: UnboundedReceiver<UiEvent>,
+    /// #324: bell-sink sequences waiting for the loop to write them between frames.
+    bells: Vec<String>,
     options: AppOptions,
     phase: Phase,
     splash: Option<Splash>,
     commands: Vec<CommandInfo>,
     status: StatusInfo,
+    /// #312: the user's status line command's last line, in place of the bar's right side.
+    status_line: Option<String>,
     welcome: WelcomeInfo,
     martian: MartianAnimation,
 
@@ -377,7 +408,9 @@ pub struct App {
     approval: Option<(ApprovalId, ApprovalView)>,
     /// Until when the approval on screen ignores keys that would answer it ([`APPROVAL_ARM_MS`]).
     approval_armed_at: Option<Instant>,
-    picker: Option<SessionPicker>,
+    picker: Option<Picker>,
+    /// #308: when Esc was last pressed idle at an empty prompt: a second one soon after opens `/rewind`.
+    last_esc: Option<Instant>,
     setup: Option<Setup>,
     /// The mesh radio (#124): the strip above the prompt while it's on.
     radio: RadioView,
@@ -393,6 +426,8 @@ pub struct App {
     radio_flash: Option<(String, Instant)>,
     /// The newest received message already seen (flashed or not), so a roster change doesn't flash it again.
     radio_seen: Option<String>,
+    /// #306: the prompt's `@` list was open at the last tick (its paths were asked for when it opened).
+    mentions_asked: bool,
     /// What [`SessionPort::keyboard_held`] was last told (`None`: nothing yet).
     held_told: Option<bool>,
 
@@ -428,6 +463,7 @@ impl App {
             port,
             events,
             status: options.status.clone(),
+            status_line: None,
             welcome: options.welcome.clone(),
             options,
             phase,
@@ -470,6 +506,7 @@ impl App {
             approval: None,
             approval_armed_at: None,
             picker: None,
+            last_esc: None,
             setup: None,
             radio: RadioView::default(),
             radio_panel: false,
@@ -478,6 +515,7 @@ impl App {
             running_at: None,
             radio_flash: None,
             radio_seen: None,
+            mentions_asked: false,
             held_told: None,
             copy,
             copies: FuturesUnordered::new(),
@@ -486,6 +524,7 @@ impl App {
             spinner_visible: false,
             exit: false,
             dirty: true,
+            bells: Vec::new(),
         }
     }
 
@@ -564,6 +603,15 @@ impl App {
                         while let Ok(event) = self.events.try_recv() {
                             self.apply(event, now);
                         }
+                        // #324: the bell sink's sequences, between frames (a write in a draw would land mid-frame).
+                        if !self.bells.is_empty() {
+                            use std::io::Write as _;
+                            let mut out = io::stdout();
+                            for bell in self.bells.drain(..) {
+                                let _ = out.write_all(bell.as_bytes());
+                            }
+                            let _ = out.flush();
+                        }
                     }
                     // The engine is gone.
                     None => break,
@@ -608,6 +656,7 @@ impl App {
             || self.radio_panel
             || self.processes.is_some()
             || self.prompt.value.trim_start().starts_with('/')
+            || self.prompt.mention_open()
     }
 
     /// Whether the App wants to exit (`/exit`, ctrl+c twice, first-run setup cancelled).
@@ -629,7 +678,11 @@ impl App {
     pub fn on_event(&mut self, event: Event, now: Instant) {
         match event {
             // Press and repeat; releases only arrive with the kitty protocol, which isn't on.
-            Event::Key(key) if key.kind != KeyEventKind::Release => self.on_key(key, now),
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                // #324: someone's here (notifications set to `idle:<n>` count from the last key).
+                self.port.touched();
+                self.on_key(key, now)
+            }
             Event::Mouse(mouse) => {
                 if let Some(event) = crate::mouse::from_crossterm(mouse) {
                     self.on_mouse(event, now);
@@ -652,12 +705,19 @@ impl App {
                 } else if self.phase == Phase::Main && self.setup.is_none() && self.approval.is_none() && self.picker.is_none() {
                     match &mut self.palette {
                         Some(palette) => palette.paste(&text),
-                        None => self.prompt.paste(&text),
+                        // #175: a dragged-in image file arrives as its path: it becomes an image chip.
+                        None => match pasted_image_path(&text) {
+                            Some(path) => self.port.attach_image(crate::view::ImageSource::Path(path)),
+                            None => self.prompt.paste(&text),
+                        },
                     }
                     self.dirty = true;
                 }
             }
             Event::Resize(..) => self.dirty = true,
+            // #324: for notifications that go out only while Marv isn't looked at.
+            Event::FocusGained => self.port.focus(true),
+            Event::FocusLost => self.port.focus(false),
             _ => {}
         }
     }
@@ -667,6 +727,12 @@ impl App {
     pub fn tick(&mut self, now: Instant) {
         self.move_on(now);
         // The loop ticks after every event, so the port hears of a change at once.
+        // #306: the `@` list asks for the project's paths once each time it opens (the engine answers from its cache).
+        let mentioning = self.phase == Phase::Main && self.prompt.mention_open();
+        if mentioning && !self.mentions_asked {
+            self.port.list_mentions();
+        }
+        self.mentions_asked = mentioning;
         let held = self.keyboard_held();
         if self.held_told != Some(held) {
             self.held_told = Some(held);
@@ -835,6 +901,10 @@ impl App {
                 self.status = status;
                 self.dirty = true;
             }
+            UiEvent::StatusLine(line) => {
+                self.status_line = line;
+                self.dirty = true;
+            }
             UiEvent::Welcome(welcome) => {
                 self.welcome = welcome;
                 self.dirty = true;
@@ -872,7 +942,7 @@ impl App {
                 } else {
                     // The picker takes the keyboard (#113): a palette opened while the list loaded goes.
                     self.palette = None;
-                    self.picker = Some(SessionPicker::new(&list, unix_ms()));
+                    self.picker = Some(Picker::Sessions(SessionPicker::new(&list, unix_ms())));
                     self.dirty = true;
                 }
             }
@@ -894,6 +964,29 @@ impl App {
                 };
                 let ago = crate::ui::session_picker::time_ago(resumed.updated_at, unix_ms());
                 self.system(format!("Resumed a session from {ago}{switched}."));
+                self.scroll.follow();
+            }
+            UiEvent::RewindPoints(points) => {
+                if self.busy() {
+                    self.system_error("Marv is working: stop the current turn (Esc) before going back to an earlier message.");
+                } else if points.is_empty() {
+                    self.system("No earlier messages to go back to in this conversation (a compaction or /clear starts over).");
+                } else {
+                    self.palette = None;
+                    self.picker = Some(Picker::Rewind(RewindPicker::new(points, unix_ms())));
+                    self.dirty = true;
+                }
+            }
+            UiEvent::Rewound(rewound) => {
+                self.selection.reset();
+                self.agent_logs.clear();
+                self.viewing = None;
+                self.last_usage = None;
+                self.plan = rewound.plan;
+                self.transcript.replace(rewound.transcript);
+                self.system(rewound.notice);
+                // The message comes back to edit; whatever was being typed meanwhile is replaced by it.
+                self.prompt.set(rewound.prompt);
                 self.scroll.follow();
             }
             UiEvent::Flash(text) => {
@@ -933,6 +1026,10 @@ impl App {
                 self.dirty = true;
             }
             UiEvent::Exit => self.exit = true,
+            // Written by the loop between frames (`run`), never in the middle of one.
+            UiEvent::Bell { title, body, osc777 } => {
+                self.bells.push(crate::render_options::bell_sequence(&title, &body, osc777));
+            }
             // The main agent's plan call: a new list (an empty one clears it). Subagents have no plan tool.
             UiEvent::Plan(items) => {
                 self.plan = (!items.is_empty()).then_some(items);
@@ -940,6 +1037,10 @@ impl App {
             }
             // After the turn, outside it: through apply_turn they would start a turn that never ends. Late (the user
             // started typing, or another turn started): dropped.
+            UiEvent::MentionPaths(paths) => {
+                self.prompt.mention_paths = Some(paths);
+                self.dirty = true;
+            }
             UiEvent::Suggestion(text) => {
                 if !self.busy() {
                     self.prompt.suggest(&text);
@@ -954,6 +1055,11 @@ impl App {
                 // anything typed since, its paste chips kept.
                 self.prompt.give_back(&texts.join("\n"));
                 self.system("✻ Not sent: the turn ended before its next step. Your message is back in the prompt.");
+            }
+            // #175: an image read for the prompt.
+            UiEvent::ImageAttached(image) => {
+                self.prompt.attach_image(image);
+                self.dirty = true;
             }
             // #184: the queue changed (a message queued, edited, dropped or started).
             UiEvent::Queued(list) => {
@@ -1462,6 +1568,14 @@ impl App {
             return;
         }
 
+        // shift+tab (#303): plan mode and the default mode, in turn, from the prompt (idle or busy: a running turn keeps
+        // its tools, the next one switches). Never over an approval, the session picker or setup.
+        if key.code == KeyCode::BackTab && self.approval.is_none() && self.picker.is_none() && self.viewing.is_none() {
+            let next = if self.status.plan { "/mode default" } else { "/mode plan" };
+            self.status.plan = !self.status.plan;
+            self.port.run_command(next.into());
+            return;
+        }
         // ctrl+p: the processes view (what "N running" is), from the prompt; again closes it. Never over an approval,
         // the session picker or setup, which keep the keyboard.
         if key.code == KeyCode::Char('p') && ctrl && self.approval.is_none() && self.picker.is_none() {
@@ -1469,16 +1583,6 @@ impl App {
                 self.close_processes();
             } else {
                 self.open_processes(now);
-            }
-            return;
-        }
-        // marv-rs: ctrl+v puts the clipboard's image in as its saved path (a terminal pastes text only; a message
-        // attaches the images it names). From the prompt only.
-        if key.code == KeyCode::Char('v') && ctrl && self.approval.is_none() && self.picker.is_none() && self.processes.is_none()
-        {
-            match self.port.paste_image() {
-                Ok(path) => self.prompt.insert_path(&path),
-                Err(e) => self.system(e),
             }
             return;
         }
@@ -1524,20 +1628,39 @@ impl App {
             // just before its prompt is drawn, and must not be left waiting on a stopped run. With a subagent's view
             // open, Esc only closes it (the run carries on).
             KeyCode::Esc => {
-                if self.viewing.is_some() {
+                if self.approval.as_ref().is_some_and(|(_, view)| view.picker.as_ref().is_some_and(|p| p.typing)) {
+                    // #305: an answer being typed at a question: Esc only leaves its input (the picker takes it).
+                } else if self.viewing.is_some() {
                     self.open_view(None);
+                } else if self.approval.is_none() && self.picker.is_none() && self.prompt.mention_open() {
+                    // #306: the prompt's `@` list is open: Esc only hides it (the prompt takes it), even mid-turn.
                 } else if self.busy() {
                     self.cancel_all();
                 } else if self.approval.is_none() && self.picker.is_none() {
                     // Idle, at the prompt: Esc also says no to the suggestion (shown or on its way, Greptile #83).
                     self.port.stop_suggesting();
+                    // #308: Esc Esc at an empty prompt opens /rewind. Only idle (busy, Esc stops the turn above, so it
+                    // never takes an interrupt) and only with nothing typed (Esc there never loses a draft).
+                    if self.prompt.value.is_empty() && self.queued.is_empty() {
+                        if self.last_esc.take().is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC) {
+                            self.port.run_command("/rewind".into());
+                        } else {
+                            self.last_esc = Some(now);
+                        }
+                    } else {
+                        self.last_esc = None;
+                    }
                 }
             }
             // ctrl+o: show or hide details under their entries: subagents' steps and whole diffs.
             KeyCode::Char('o') if ctrl => self.show_steps = !self.show_steps,
-            // ctrl+c: interrupt a reply → clear the prompt → ask to confirm → exit.
+            // ctrl+c: copy what's selected in the prompt → interrupt a reply → clear the prompt → ask to confirm → exit.
+            // A selection is copied first, as a terminal's ctrl+c would; it's dropped then, so the next ctrl+c stops.
             KeyCode::Char('c') if ctrl => {
-                if self.busy() {
+                let at_prompt = self.approval.is_none() && self.picker.is_none();
+                if let Some(text) = self.prompt.take_selection().filter(|_| at_prompt) {
+                    self.copy_text(text);
+                } else if self.busy() {
                     self.decline_all(); // pending approvals count as declined
                     self.port.abort();
                 } else if !self.prompt.value.is_empty() {
@@ -1555,7 +1678,10 @@ impl App {
             _ => {}
         }
 
-        if let Some(picker) = self.picker.as_mut().filter(|_| self.approval.is_none()) {
+        if key.code != KeyCode::Esc {
+            self.last_esc = None;
+        }
+        if let Some(Picker::Sessions(picker)) = self.picker.as_mut().filter(|_| self.approval.is_none()) {
             match picker.on_key(key) {
                 Some(PickerOutcome::Pick(id)) => {
                     self.picker = None;
@@ -1566,6 +1692,21 @@ impl App {
                     }
                 }
                 Some(PickerOutcome::Cancel) => self.picker = None,
+                None => {}
+            }
+        } else if let Some(Picker::Rewind(picker)) = self.picker.as_mut().filter(|_| self.approval.is_none()) {
+            match picker.on_key(key) {
+                Some(RewindOutcome::Pick(turn, kind)) => {
+                    self.picker = None;
+                    if self.busy() {
+                        self.system_error(
+                            "Marv is working: stop the current turn (Esc) before going back to an earlier message.",
+                        );
+                    } else {
+                        self.port.rewind(turn, kind);
+                    }
+                }
+                Some(RewindOutcome::Cancel) => self.picker = None,
                 None => {}
             }
         } else if let Some((_, view)) = &mut self.approval {
@@ -1584,10 +1725,17 @@ impl App {
             if self.on_queue_key(key) {
                 return;
             }
+            // #175: ctrl+v reads the clipboard's image (a terminal's own paste, ctrl+shift+v, is text and arrives as a
+            // paste); it comes back as a chip, or a message says there was none.
+            if key.code == KeyCode::Char('v') && key.modifiers == KeyModifiers::CONTROL {
+                self.port.attach_image(crate::view::ImageSource::Clipboard);
+                return;
+            }
             let busy = self.busy();
             match self.prompt.on_key(key, busy, &self.commands) {
                 Some(PromptOutcome::Submit(text)) => self.submit(&text, now),
                 Some(PromptOutcome::SendNow(text)) => self.send_now(&text, now),
+                Some(PromptOutcome::Copy(text)) => self.copy_text(text),
                 None => {}
             }
         }
@@ -1609,7 +1757,8 @@ impl App {
                 }
                 true
             }
-            KeyCode::Char('x') if ctrl => {
+            // With text selected in the prompt, ctrl+x cuts it instead (the prompt's).
+            KeyCode::Char('x') if ctrl && !self.prompt.has_selection() => {
                 if let Some(text) = self.port.unqueue_last() {
                     self.queued.retain_last(&text);
                     self.flash = Some(("Dropped a queued message".into(), Instant::now() + NOTICE_MS));
@@ -1669,6 +1818,16 @@ impl App {
     /// Marv's `handleSubmit`.
     fn submit(&mut self, raw: &str, now: Instant) {
         let text = raw.trim();
+        let images = self.prompt.images();
+        if !images.is_empty() && !text.starts_with('/') {
+            // #175: images go with a message of their own (even an empty one), never into the queue.
+            if self.busy() {
+                self.flash = Some(("Images go when the turn ends: press Enter then".into(), Instant::now() + NOTICE_MS));
+                self.dirty = true;
+                return;
+            }
+            return self.submit_now(text.to_string(), images, now);
+        }
         if text.is_empty() {
             // #184: idle with messages a stop kept queued, Enter on the empty prompt sends the oldest.
             if !self.busy()
@@ -1676,7 +1835,7 @@ impl App {
                 && let Some(next) = self.port.take_queued()
             {
                 self.queued.retain_first(&next);
-                self.submit_now(next, now);
+                self.submit_now(next, Vec::new(), now);
             }
             return;
         }
@@ -1695,7 +1854,7 @@ impl App {
             }
             return;
         }
-        self.submit_now(text.to_string(), now);
+        self.submit_now(text.to_string(), Vec::new(), now);
     }
 
     /// Enter while a turn runs (#184): the line leaves the prompt for the queue, listed above it, and goes when the turn
@@ -1711,9 +1870,14 @@ impl App {
         self.port.queue(text);
     }
 
-    /// Sends `text` (trimmed, not empty) as a new turn or a command: the prompt empties and remembers it.
-    fn submit_now(&mut self, text: String, now: Instant) {
+    /// Sends `text` (trimmed, not empty unless it has images) as a new turn or a command: the prompt empties and
+    /// remembers it. `/image` keeps the images already on the prompt (it adds one).
+    fn submit_now(&mut self, text: String, images: Vec<marv_core::ImagePart>, now: Instant) {
+        let kept = if text.starts_with("/image") { self.prompt.images() } else { Vec::new() };
         self.prompt.set("");
+        for image in kept {
+            self.prompt.attach_image(image);
+        }
         self.scroll.follow();
         if self.viewing.is_some() {
             self.open_view(None);
@@ -1730,9 +1894,16 @@ impl App {
         if text.starts_with('/') {
             self.port.run_command(text);
         } else {
-            self.add_message(message(Role::User, text.clone()));
+            // #175: the transcript shows each image as its chip.
+            let labels: Vec<String> = images.iter().map(marv_core::ImagePart::label).collect();
+            let shown = match labels.is_empty() {
+                true => text.clone(),
+                false if text.is_empty() => labels.join(" "),
+                false => format!("{text}\n{}", labels.join(" ")),
+            };
+            self.add_message(message(Role::User, shown));
             self.start_turn(now);
-            self.port.send(text);
+            self.port.send_images(text, images);
         }
     }
 
@@ -1820,8 +1991,19 @@ impl App {
                 self.dirty = true;
                 SelectionEffect::None
             }
-            MouseEvent::Press { x, y } => self.selection.press(x, y),
+            // A press in the prompt's box is the prompt's: it moves its cursor, and a drag from it selects its text
+            // (the release copies it). Anywhere else it's the transcript's, and drops the prompt's selection.
+            MouseEvent::Press { x, y } => {
+                let effect = self.selection.press(x, y);
+                let had_selection = self.prompt.has_selection();
+                if self.prompt.press(x, y) || had_selection { SelectionEffect::Redraw } else { effect }
+            }
+            MouseEvent::Drag { x, y } if self.prompt.drag(x, y) => SelectionEffect::Redraw,
             MouseEvent::Drag { x, y } => self.selection.drag(x, y, now),
+            MouseEvent::Release { .. } if self.prompt.dragging() => match self.prompt.release() {
+                Some(text) => SelectionEffect::Copy(text),
+                None => SelectionEffect::Redraw,
+            },
             MouseEvent::Release { x, y } => match self.selection.release() {
                 SelectionEffect::Copy(text) if !text.is_empty() => SelectionEffect::Copy(text),
                 effect if self.running_at.is_some_and(|(row, from, to)| y == row && (from..to).contains(&x)) => {
@@ -1853,15 +2035,18 @@ impl App {
             SelectionEffect::None => {}
             SelectionEffect::Redraw => self.dirty = true,
             SelectionEffect::ScrollBy(rows) => self.scroll_active(rows),
-            SelectionEffect::Copy(text) => {
-                let chars = text.chars().count();
-                self.copies.push(Box::pin({
-                    let copy = (self.copy)(text);
-                    async move { (chars, copy.await) }
-                }));
-                self.dirty = true;
-            }
+            SelectionEffect::Copy(text) => self.copy_text(text),
         }
+    }
+
+    /// Sends `text` to the terminal's clipboard (the `copy` the App was built with); `copied` says how it went.
+    fn copy_text(&mut self, text: String) {
+        let chars = text.chars().count();
+        self.copies.push(Box::pin({
+            let copy = (self.copy)(text);
+            async move { (chars, copy.await) }
+        }));
+        self.dirty = true;
     }
 
     /// A copy finished: say how.
@@ -1940,7 +2125,15 @@ impl App {
             && self.approval.is_none()
             && self.setup.is_none()
             && self.palette.is_none();
-        let queue = if prompt_shown { prompt_input::queue_rows(&self.queued, width) } else { Vec::new() };
+        let mut queue = if prompt_shown { prompt_input::queue_rows(&self.queued, width) } else { Vec::new() };
+        // The question the last reply ends with, above the queue (`needs_you`): idle, in the main transcript only.
+        if prompt_shown
+            && !busy
+            && self.viewing.is_none()
+            && let Some(question) = needs_you::pending(self.transcript.messages())
+        {
+            queue.insert(0, needs_you::row(&question, width));
+        }
         let queue_height = (queue.len() as u16).min(area.height.saturating_sub(header + panel_height + 2));
         let panel_height = panel_height + queue_height;
         let panel_height = panel_height.min(area.height.saturating_sub(header + 1));
@@ -1953,6 +2146,14 @@ impl App {
                 && area.height > header + panel_height + 2,
         );
         let panel_height = panel_height + strip_height;
+        // #319: a chip per running background subagent, above the prompt (like the strip, not over setup or a picker).
+        let chips = if self.setup.is_none() && self.picker.is_none() {
+            self.status.agents.iter().take(status_bar::MAX_AGENT_CHIPS).cloned().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let chips_height = (chips.len() as u16).min(area.height.saturating_sub(header + panel_height + 2));
+        let panel_height = panel_height + chips_height;
         // The plan sits between the transcript and the panel (in a subagent's view too: it's the main agent's plan).
         let plan = if area.height >= PLAN_MIN_WINDOW { plan_view::render(self.plan.as_deref(), width) } else { Vec::new() };
         let plan_height = (plan.len() as u16).min(area.height.saturating_sub(header + panel_height + 1));
@@ -1983,6 +2184,7 @@ impl App {
             confirm_exit: self.confirm_exit.is_some(),
             flash: self.flash.as_ref().map(|(text, _)| text.as_str()),
             usage: status_bar::usage_text(self.last_usage.as_ref(), &self.totals, self.status.context_length),
+            custom: self.status_line.as_deref(),
             busy,
             agents: self.agents_running,
             viewing: self.viewing.is_some(),
@@ -1999,6 +2201,10 @@ impl App {
             buf.set_line(panel.x, panel.y, &line, panel.width);
         }
         let panel = Rect { y: panel.y + strip_height, height: panel.height - strip_height, ..panel };
+        for (row, line) in chips.iter().take(chips_height as usize).enumerate() {
+            buf.set_line(panel.x, panel.y + row as u16, &status_bar::agent_chip(line, panel.width), panel.width);
+        }
+        let panel = Rect { y: panel.y + chips_height, height: panel.height - chips_height, ..panel };
         let queue_height = queue_height.min(panel.height.saturating_sub(1));
         for (row, line) in queue.iter().take(queue_height as usize).enumerate() {
             buf.set_line(panel.x, panel.y + row as u16, line, panel.width);
@@ -2009,6 +2215,8 @@ impl App {
         self.running_at = None;
         let processes_shown =
             self.processes.is_some() && self.picker.is_none() && self.setup.is_none() && self.approval.is_none();
+        // Drawing the prompt below records where its text is; with a panel in its place the mouse can't reach it.
+        self.prompt.hide();
         if let Some(picker) = self.picker.as_ref().filter(|_| self.setup.is_none() && self.approval.is_none()) {
             picker.render(panel, buf);
         } else if processes_shown {
@@ -2022,7 +2230,7 @@ impl App {
         } else if let Some((_, view)) = self.approval.as_ref().filter(|_| self.setup.is_none()) {
             view.render(above_status, buf);
             // At an approval the bar is always busy and never asks to confirm an exit.
-            StatusBar { confirm_exit: false, busy: true, usage: None, ..bar }.render(status_area, buf);
+            StatusBar { confirm_exit: false, busy: true, usage: None, custom: None, ..bar }.render(status_area, buf);
         } else if let Some(setup) = &self.setup {
             setup.render(panel, buf);
         } else if let Some(palette) = &self.palette {
@@ -2159,6 +2367,35 @@ fn next_reveal<'a>(shown: &str, full: &'a str, paced: bool) -> (&'a str, bool) {
     (&full[..end], end < full.len())
 }
 
+/// #175: a paste that is only an image file's absolute path (a file dragged onto the terminal: quoted, `\ `-escaped
+/// or a `file://` address), which the engine then reads. A relative path stays text: there's no telling where it is
+/// from here, and a path in a sentence is the person's words.
+fn pasted_image_path(text: &str) -> Option<String> {
+    let line = text.trim();
+    if line.contains('\n') || !has_image_extension(line.trim_matches(['\'', '"'])) {
+        return None;
+    }
+    let mut path = line.trim_matches(['\'', '"']).to_string();
+    if let Some(rest) = path.strip_prefix("file://") {
+        path = rest.replace("%20", " ");
+    }
+    let path = path.replace("\\ ", " ");
+    let absolute = path.starts_with('/') || path.starts_with("~/");
+    let exists = || match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").is_some_and(|home| std::path::Path::new(&home).join(rest).is_file()),
+        None => std::path::Path::new(&path).is_file(),
+    };
+    (absolute && exists()).then_some(path)
+}
+
+/// The image extensions `marv_session::images` takes (this crate never imports the engine).
+fn has_image_extension(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["png", "jpg", "jpeg", "webp", "gif"].contains(&e.to_ascii_lowercase().as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2220,6 +2457,9 @@ mod tests {
         Queue(String),
         LoadProcesses(Option<String>),
         StopProcess(String),
+        SendImages(String, Vec<String>),
+        AttachImage(crate::view::ImageSource),
+        Rewind(u32, crate::view::RewindKind),
     }
 
     #[derive(Default)]
@@ -2259,6 +2499,15 @@ mod tests {
         fn send(&self, text: String) {
             self.calls.lock().unwrap().push(Call::Send(text));
         }
+        fn send_images(&self, text: String, images: Vec<marv_core::ImagePart>) {
+            match images.is_empty() {
+                true => self.send(text),
+                false => self.calls.lock().unwrap().push(Call::SendImages(text, images.into_iter().map(|i| i.name).collect())),
+            }
+        }
+        fn attach_image(&self, source: crate::view::ImageSource) {
+            self.calls.lock().unwrap().push(Call::AttachImage(source));
+        }
         fn send_now(&self, text: String) {
             self.calls.lock().unwrap().push(Call::SendNow(text));
         }
@@ -2292,6 +2541,9 @@ mod tests {
         }
         fn resume(&self, id: Option<String>) {
             self.calls.lock().unwrap().push(Call::Resume(id));
+        }
+        fn rewind(&self, turn: u32, kind: crate::view::RewindKind) {
+            self.calls.lock().unwrap().push(Call::Rewind(turn, kind));
         }
         fn flush(&self) -> BoxFuture<'static, ()> {
             Box::pin(async {})
@@ -2336,6 +2588,9 @@ mod tests {
                 context_length: None,
                 processes: 0,
                 mail: 0,
+                style: None,
+                plan: false,
+                agents: Vec::new(),
             },
             splash_ms,
             render: Default::default(),
@@ -2471,6 +2726,8 @@ mod tests {
 
     fn write_request(path: &str, agent: Option<&str>) -> ApprovalRequest {
         ApprovalRequest {
+            questions: None,
+            secret: None,
             reason: true,
             tool: "write_file".into(),
             label: path.into(),
@@ -2576,6 +2833,28 @@ mod tests {
         h.events([UiEvent::Done(StopReason::End), turn_end()]);
         alt_enter(&mut h, "thanks");
         assert_eq!(h.calls().last(), Some(&Call::Send("thanks".into())));
+    }
+
+    // --- needs you: the question a finished reply ends with, above the prompt ---
+
+    #[test]
+    fn a_finished_reply_that_asks_shows_the_question_above_the_prompt_until_answered() {
+        let mut h = harness();
+        h.typed("fix the build");
+        h.events([UiEvent::TurnStart { turn: "t".into() }]);
+        h.events([UiEvent::Assistant { text: "Fixed it. Should I also bump the version?".into() }]);
+        // Not while the turn runs: it may go on.
+        assert!(!h.frame().contains(needs_you::LEAD.trim()), "{}", h.frame());
+        h.events([UiEvent::Done(StopReason::End), turn_end()]);
+        let frame = h.frame();
+        assert!(frame.contains("◆ needs you › Should I also bump the version?"), "{frame}");
+        // Answered: the user's message is the newest entry, so the row goes.
+        h.typed("yes");
+        h.events([UiEvent::TurnStart { turn: "t2".into() }, UiEvent::Message(message(Role::User, "yes".into()))]);
+        assert!(!h.frame().contains("needs you"), "{}", h.frame());
+        // A reply that doesn't ask shows none.
+        h.events([UiEvent::Assistant { text: "Bumped to 0.19.0.".into() }, UiEvent::Done(StopReason::End), turn_end()]);
+        assert!(!h.frame().contains("needs you"), "{}", h.frame());
     }
 
     // --- #184: the queue ---
@@ -2775,6 +3054,69 @@ mod tests {
         assert_eq!(*h.copied.lock().unwrap(), ["first pasted line\n  second pasted line\n  third one"]);
     }
 
+    /// Types into the prompt without sending.
+    fn type_in(h: &mut Harness, text: &str) {
+        for c in text.chars() {
+            h.key(KeyCode::Char(c));
+        }
+    }
+
+    /// A drag in the prompt's box selects the prompt's text (the transcript doesn't see it), and the release copies
+    /// it; a click there only moves the cursor.
+    #[test]
+    fn dragging_over_the_prompt_selects_it_and_copies_it() {
+        let mut h = harness();
+        type_in(&mut h, "made up");
+        let frame = h.frame();
+        let (y, line) = frame.lines().enumerate().find(|(_, l)| l.contains("> made up")).expect("the prompt's line");
+        let x = unicode_width::UnicodeWidthStr::width(&line[..line.find("made").unwrap()]) as u16;
+        let y = y as u16;
+        h.app.on_mouse(MouseEvent::Press { x, y }, h.now);
+        h.app.on_mouse(MouseEvent::Drag { x: x + 4, y }, h.now);
+        assert_eq!(h.app.selection.selection(), None, "not the transcript's");
+        let buf = h.buffer();
+        assert_eq!(buf[(x + 1, y)].bg, crate::ui::theme::DIM, "drawn selected");
+        h.app.on_mouse(MouseEvent::Release { x: x + 4, y }, h.now);
+        futures::executor::block_on(h.app.settle_copies(h.now));
+        assert_eq!(*h.copied.lock().unwrap(), ["made"]);
+        assert!(h.frame().contains("Copied 4 chars"));
+        // Typing replaces it; a click puts the cursor where it lands.
+        type_in(&mut h, "fixed");
+        assert_eq!(h.app.prompt.value, "fixed up");
+        h.frame();
+        h.app.on_mouse(MouseEvent::Press { x, y }, h.now);
+        h.app.on_mouse(MouseEvent::Release { x, y }, h.now);
+        type_in(&mut h, "_");
+        assert_eq!(h.app.prompt.value, "_fixed up");
+        assert_eq!(h.copied.lock().unwrap().len(), 1, "a click copies nothing");
+    }
+
+    /// ctrl+c copies a selection in the prompt (and drops it) before it does anything else; ctrl+x then cuts rather
+    /// than dropping a queued message.
+    #[test]
+    fn ctrl_c_copies_a_prompt_selection_and_ctrl_x_cuts_it_even_with_a_queue() {
+        let mut h = harness();
+        type_in(&mut h, "keep this");
+        h.app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL | KeyModifiers::SHIFT), h.now);
+        h.ctrl('c');
+        assert_eq!(h.app.prompt.value, "keep this", "copied, not cleared");
+        assert!(h.app.confirm_exit.is_none());
+        h.ctrl('c');
+        assert_eq!(h.app.prompt.value, "", "with nothing selected, the ladder as before");
+        h.typed("go");
+        h.events([UiEvent::TurnStart { turn: "t".into() }]);
+        enter(&mut h, "queued one");
+        type_in(&mut h, "cut me");
+        h.app.on_key(KeyEvent::new(KeyCode::Home, KeyModifiers::SHIFT), h.now);
+        h.ctrl('x');
+        assert_eq!(h.app.queued, ["queued one"], "the queue is untouched");
+        assert_eq!(h.app.prompt.value, "");
+        h.ctrl('c');
+        assert!(h.calls().contains(&Call::Abort), "ctrl+c still stops the turn once nothing is selected");
+        futures::executor::block_on(h.app.settle_copies(h.now));
+        assert_eq!(*h.copied.lock().unwrap(), ["this", "cut me"]);
+    }
+
     #[test]
     fn dragging_over_text_copies_it_and_says_so() {
         let mut h = harness();
@@ -2878,7 +3220,8 @@ mod tests {
     fn shows_token_usage_and_cache_hits_in_the_status_bar() {
         let mut h = harness();
         h.typed("hi");
-        let last = Usage { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: Some(1000), cost: None };
+        let last =
+            Usage { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: Some(1000), cost: None, cache_write_tokens: None };
         let totals = Totals {
             requests: 1,
             prompt_tokens: 1200,
@@ -2925,6 +3268,74 @@ mod tests {
         assert!(!h.frame().contains("commit this"), "{}", h.frame());
         h.key(ENTER);
         assert_eq!(h.calls().iter().filter(|c| matches!(c, Call::Send(_))).count(), 2, "nothing was sent");
+    }
+
+    // #308: Esc Esc at an empty prompt, idle, opens /rewind; it never takes an interrupt or a draft.
+    #[test]
+    fn esc_esc_idle_at_an_empty_prompt_opens_rewind_and_nothing_else_does() {
+        let rewinds = |h: &Harness| h.calls().iter().filter(|c| **c == Call::Command("/rewind".into())).count();
+        let mut h = harness();
+        h.typed("go");
+        h.events([UiEvent::TextDelta("Done.".into()), turn_end()]);
+        h.key(ESC);
+        h.advance(200);
+        h.key(ESC);
+        assert_eq!(rewinds(&h), 1);
+        // Too far apart: two single Escs.
+        h.key(ESC);
+        h.advance(1000);
+        h.key(ESC);
+        assert_eq!(rewinds(&h), 1);
+        // With a draft typed: Esc keeps it, and doesn't rewind.
+        h.advance(1000);
+        h.key(KeyCode::Char('x'));
+        h.key(ESC);
+        h.key(ESC);
+        assert_eq!(rewinds(&h), 1);
+        assert_eq!(h.app.prompt.value, "x");
+        h.ctrl('c');
+        // During a turn, Esc Esc stops it, and only that.
+        h.typed("again");
+        h.key(ESC);
+        h.key(ESC);
+        assert_eq!(rewinds(&h), 1);
+        assert!(h.calls().contains(&Call::Abort));
+    }
+
+    #[test]
+    fn the_rewind_picker_chooses_a_message_and_what_to_put_back_then_the_message_comes_back() {
+        use crate::view::{RewindFiles, RewindKind, RewindPoint, Rewound};
+        let mut h = harness();
+        h.typed("first");
+        h.events([UiEvent::TextDelta("Done.".into()), turn_end()]);
+        h.typed("second");
+        h.events([UiEvent::TextDelta("Done again.".into()), turn_end()]);
+        h.event(UiEvent::RewindPoints(vec![
+            RewindPoint { turn: 2, at_ms: 0, text: "second".into(), files: RewindFiles::Restore(1) },
+            RewindPoint { turn: 1, at_ms: 0, text: "first".into(), files: RewindFiles::Restore(2) },
+        ]));
+        let frame = h.frame();
+        assert!(frame.contains("Go back to an earlier message"), "{frame}");
+        h.key(DOWN);
+        h.key(ENTER);
+        assert!(h.frame().contains("Restore the conversation and files"), "{}", h.frame());
+        h.key(ENTER);
+        assert_eq!(h.calls().last(), Some(&Call::Rewind(1, RewindKind::Both)));
+        assert!(h.app.picker.is_none());
+        h.event(UiEvent::Rewound(Rewound {
+            transcript: vec![],
+            plan: None,
+            prompt: "first".into(),
+            notice: "↶ Went back to your message.".into(),
+        }));
+        let frame = h.frame();
+        assert!(!frame.contains("Done again."), "{frame}");
+        assert!(frame.contains("Went back to your message"), "{frame}");
+        assert_eq!(h.app.prompt.value, "first");
+        // Nothing to go back to: said, no picker.
+        h.event(UiEvent::RewindPoints(vec![]));
+        assert!(h.app.picker.is_none());
+        assert!(h.frame().contains("No earlier messages to go back to"));
     }
 
     #[test]
@@ -3133,6 +3544,90 @@ mod tests {
         h.events([UiEvent::ApprovalWithdrawn(ApprovalId(2)), UiEvent::ApprovalWithdrawn(ApprovalId(9))]);
         assert!(!h.frame().contains("Do you want to proceed?"));
         assert!(h.calls().iter().all(|c| !matches!(c, Call::Answer(..))), "nothing was answered");
+    }
+
+    fn question_request(labels: &[&str]) -> ApprovalRequest {
+        let options = labels
+            .iter()
+            .map(|l| crate::view::QuestionOption { label: l.to_string(), description: String::new(), recommended: false })
+            .collect();
+        let question =
+            crate::view::Question { question: "Which database?".into(), header: "Database".into(), options, multi_select: false };
+        ApprovalRequest {
+            questions: Some(crate::view::QuestionSet { questions: vec![question], plan: None }),
+            secret: None,
+            once: true,
+            must_ask: true,
+            ..write_request("x", None)
+        }
+    }
+
+    /// #305: the model's question shows as a picker in the prompt's place; the pick reaches the engine as the answer.
+    /// Esc while typing an answer of one's own only leaves the input; Esc at the picker stops, like a no.
+    #[test]
+    fn a_question_is_answered_from_the_picker() {
+        let mut h = harness();
+        h.typed("set up storage");
+        h.events([UiEvent::Approval { id: ApprovalId(1), request: question_request(&["Postgres", "SQLite"]) }]);
+        let frame = h.frame();
+        assert!(frame.contains("Which database?") && frame.contains("2. SQLite") && frame.contains("3. Other"), "{frame}");
+        assert!(!frame.contains("Do you want to proceed?") && !frame.contains("Type a message"), "{frame}");
+        h.arm();
+        h.key(DOWN);
+        h.key(ENTER);
+        assert_eq!(h.calls().last(), Some(&Call::Answer(1, Decision::Answered(vec![vec!["SQLite".into()]]))));
+        assert!(!h.frame().contains("Which database?"));
+
+        h.events([UiEvent::Approval { id: ApprovalId(2), request: question_request(&["Postgres", "SQLite"]) }]);
+        h.arm();
+        for c in "redis".chars() {
+            h.key(KeyCode::Char(c));
+        }
+        h.key(ESC);
+        assert!(h.frame().contains("Other: redis"), "Esc left the input, the picker stays");
+        assert!(!h.calls().iter().any(|c| matches!(c, Call::Answer(2, _))));
+        h.key(ESC);
+        assert!(h.calls().contains(&Call::Answer(2, Decision::No)), "{:?}", h.calls());
+    }
+
+    /// #328: a secret the model asks for shows as a masked input in the prompt's place: what's typed or pasted is never
+    /// drawn, and it reaches the engine as the answer; Esc stops, like a no.
+    #[test]
+    fn a_secret_is_given_in_a_masked_input() {
+        let mut h = harness();
+        h.typed("deploy with my Fly token");
+        let secret = crate::view::SecretPrompt { name: "FLY_TOKEN".into(), purpose: "Deploy the app".into() };
+        let request = || ApprovalRequest { secret: Some(secret.clone()), once: true, must_ask: true, ..write_request("x", None) };
+        h.events([UiEvent::Approval { id: ApprovalId(1), request: request() }]);
+        h.arm();
+        for c in "fly-guard-".chars() {
+            h.key(KeyCode::Char(c));
+        }
+        h.app.on_event(Event::Paste("0123456789".into()), h.now);
+        let frame = h.frame();
+        assert!(frame.contains("FLY_TOKEN") && frame.contains("Deploy the app"), "{frame}");
+        assert!(!frame.contains("fly-guard") && !frame.contains("0123456789"), "{frame}");
+        h.key(ENTER);
+        let given = crate::view::SecretGiven::Value(crate::view::HiddenText("fly-guard-0123456789".into()));
+        assert_eq!(h.calls().last(), Some(&Call::Answer(1, Decision::Secret(given))));
+        h.events([UiEvent::Approval { id: ApprovalId(2), request: request() }]);
+        h.arm();
+        h.key(ESC);
+        assert!(h.calls().contains(&Call::Answer(2, Decision::No)), "{:?}", h.calls());
+    }
+
+    /// #303: shift+tab switches plan mode on and off through `/mode`; the bar says "plan mode" while it's on.
+    #[test]
+    fn shift_tab_switches_plan_mode() {
+        let mut h = harness();
+        h.key(KeyCode::BackTab);
+        assert_eq!(h.calls().last(), Some(&Call::Command("/mode plan".into())));
+        h.events([UiEvent::StatusInfo(StatusInfo { plan: true, ..options(0).status })]);
+        assert!(h.frame().contains("plan mode ·"));
+        h.key(KeyCode::BackTab);
+        assert_eq!(h.calls().last(), Some(&Call::Command("/mode default".into())));
+        h.events([UiEvent::StatusInfo(options(0).status)]);
+        assert!(!h.frame().contains("plan mode"));
     }
 
     #[test]
@@ -3466,6 +3961,23 @@ mod tests {
         assert_eq!(h.calls().len(), before, "closed: no more refreshes");
     }
 
+    /// #319: a chip per running background subagent above the prompt; gone once it isn't listed.
+    #[test]
+    fn background_subagents_show_as_chips_above_the_prompt() {
+        let mut h = harness();
+        let agents = vec![
+            "agent-1 · explore · side question · shared folder · 2 tools · grep milk".to_string(),
+            "agent-2 · general-purpose · try B\u{1b}[31m · starting…".to_string(),
+        ];
+        h.event(UiEvent::StatusInfo(StatusInfo { agents, ..options(0).status }));
+        let frame = h.frame();
+        assert!(frame.contains("◇ agent-1 · explore · side question · shared folder · 2 tools · grep milk"), "{frame}");
+        assert!(frame.contains("◇ agent-2 · general-purpose · try B"), "{frame}");
+        assert!(!frame.contains('\u{1b}'), "the model's words go through printable()");
+        h.event(UiEvent::StatusInfo(options(0).status));
+        assert!(!h.frame().contains("◇ agent-1"));
+    }
+
     #[test]
     fn a_click_on_n_running_opens_the_processes_view() {
         let mut h = harness();
@@ -3679,6 +4191,64 @@ mod tests {
         h.key(ESC);
         assert!(!h.app.exiting());
         assert!(h.frame().contains("Type a message"));
+    }
+
+    fn image(name: &str) -> marv_core::ImagePart {
+        marv_core::ImagePart {
+            media_type: "image/png".into(),
+            name: name.into(),
+            sha256: "0".repeat(64),
+            width: 10,
+            height: 10,
+            bytes: 120 * 1024,
+            data: std::sync::Arc::from("iVBORw0KGgo="),
+        }
+    }
+
+    /// #175: ctrl+v asks the engine for the clipboard's image; it comes back as a chip `[image: name, size]` that
+    /// Backspace removes; Enter sends the message with the images still on the prompt, and the transcript shows them.
+    #[test]
+    fn ctrl_v_attaches_the_clipboards_image_as_a_chip_sent_with_the_message() {
+        let mut h = harness();
+        h.ctrl('v');
+        assert_eq!(h.calls(), [Call::AttachImage(crate::view::ImageSource::Clipboard)]);
+        h.event(UiEvent::ImageAttached(image("clipboard")));
+        assert!(h.frame().contains("[image: clipboard, 120 KB]"), "{}", h.frame());
+        // Removable like any chip: Backspace over the space after it, then over the chip.
+        h.key(KeyCode::Backspace);
+        h.key(KeyCode::Backspace);
+        assert!(!h.frame().contains("[image:"), "{}", h.frame());
+        h.event(UiEvent::ImageAttached(image("shot.png")));
+        h.typed("what's wrong here?");
+        assert_eq!(h.calls()[1], Call::SendImages("what's wrong here?".into(), vec!["shot.png".into()]));
+        assert!(h.frame().contains("[image: shot.png, 120 KB]"), "the transcript shows it:\n{}", h.frame());
+        assert!(h.app.prompt.images().is_empty());
+        // An image alone is a message too.
+        h.event(UiEvent::TurnEnd { turn: String::new(), reason: TurnEndReason::Loop(StopReason::End) });
+        h.event(UiEvent::ImageAttached(image("b.png")));
+        h.key(ENTER);
+        assert_eq!(h.calls()[2], Call::SendImages(String::new(), vec!["b.png".into()]));
+    }
+
+    /// #175: a pasted absolute path to an image file (a file dragged onto the terminal) is read as an image; any other
+    /// paste stays text.
+    #[test]
+    fn a_dragged_in_image_file_becomes_an_attachment() {
+        let dir = std::env::temp_dir().join(format!("marv-tui-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("my shot.png");
+        std::fs::write(&file, b"x").unwrap();
+        let mut h = harness();
+        let pasted = format!("'{}'", file.display());
+        h.app.on_event(Event::Paste(pasted), h.now);
+        assert_eq!(h.calls(), [Call::AttachImage(crate::view::ImageSource::Path(file.display().to_string()))]);
+        h.app.on_event(Event::Paste(file.display().to_string().replace(' ', "\\ ")), h.now);
+        assert_eq!(h.calls().len(), 2);
+        h.app.on_event(Event::Paste("notes/plan.png".into()), h.now);
+        h.app.on_event(Event::Paste(dir.join("missing.png").display().to_string()), h.now);
+        assert_eq!(h.calls().len(), 2, "a relative or missing path stays text");
+        assert!(h.app.prompt.text().contains("notes/plan.png"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // Marv tests/app.test.tsx "MCP logins (#18)": the code in a pasted callback never reaches the model, the

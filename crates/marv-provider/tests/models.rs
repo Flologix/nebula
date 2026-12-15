@@ -74,8 +74,8 @@ async fn ollama_local_models_with_tool_support_read_from_api_show() {
     .await;
     // The origin is used: a configured /v1 suffix doesn't matter.
     let models = list_models(ProviderKind::Ollama, &format!("{}/v1", server.url()), None).await.unwrap();
-    let local = |id: &str, tools| ModelInfo { id: id.into(), tools, images: tools, local: true, ..Default::default() };
-    // A failed /api/show leaves tool support unknown rather than failing the list; `vision` says it reads images.
+    let local = |id: &str, tools| ModelInfo { id: id.into(), tools, vision: tools, local: true, ..Default::default() };
+    // A failed /api/show leaves tool support (and #175 vision) unknown rather than failing the list.
     assert_eq!(models, vec![local("qwen3.5:9b", Some(true)), local("tiny:1b", Some(false)), local("gone:1b", None)]);
 }
 

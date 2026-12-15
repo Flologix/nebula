@@ -50,7 +50,7 @@ async fn finish(mut turn: Turn) -> Vec<SessionEvent> {
 
 /// A reply that says `text` after a request that used `prompt_tokens` of context.
 fn used(text: &str, prompt_tokens: u64) -> Vec<ProviderEvent> {
-    let usage = Usage { prompt_tokens, completion_tokens: 0, cached_tokens: None, cost: Some(0.01) };
+    let usage = Usage { prompt_tokens, completion_tokens: 0, cached_tokens: None, cache_write_tokens: None, cost: Some(0.01) };
     vec![
         ProviderEvent::TextDelta(text.into()),
         ProviderEvent::Usage(usage, Default::default()),

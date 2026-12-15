@@ -264,9 +264,12 @@ pub fn sandbox_args(opts: &SandboxOptions, fs: &dyn FsProbe) -> Result<Vec<OsStr
         && (home_shown || !real.starts_with(&real_home))
     {
         args.extend(["--tmpfs".into(), real.clone().into_os_string()]);
-        let skills = real.join("skills");
-        if !home_shown && fs.entry_kind(&skills) == Some(EntryKind::Dir) {
-            args.extend(["--ro-bind".into(), skills.clone().into_os_string(), skills.into_os_string()]);
+        // Personal skills and installed plugins (#313), read-only, so their scripts can run.
+        for shown in ["skills", "plugins"] {
+            let dir = real.join(shown);
+            if !home_shown && fs.entry_kind(&dir) == Some(EntryKind::Dir) {
+                args.extend(["--ro-bind".into(), dir.clone().into_os_string(), dir.into_os_string()]);
+            }
         }
         config_hidden = Some(real);
     }
@@ -498,7 +501,26 @@ impl SandboxBackend for Bwrap {
             // A read-only project gets no placeholder mounts (`sandbox_args`), but removing an empty folder that isn't
             // there is harmless, and one that is was bwrap's.
             leftovers: plan.placeholders.clone(),
+            stdin: None,
         })
+    }
+
+    /// #328: `--args 0` before the `--`, and the `--setenv` pairs written to bwrap's stdin, which it reads before it
+    /// starts the command (it inherits the emptied pipe as its stdin, like the null one it has otherwise). `--setenv`
+    /// in the argv would show the person's secrets to every local user (`/proc/<pid>/cmdline`), and bwrap's own
+    /// environment is cleared for the command (`--clearenv`). All the arguments are absolute paths or flags, so the
+    /// first `--` is the separator.
+    fn add_private_env(&self, command: &mut SandboxCommand, env: &crate::backend::PrivateEnv) {
+        let at = command.argv.iter().position(|a| a == "--").unwrap_or(command.argv.len());
+        command.argv.splice(at..at, ["--args".into(), "0".into()]);
+        let mut input = command.stdin.take().map(|i| i.0).unwrap_or_default();
+        for (key, value) in &env.0 {
+            for part in ["--setenv", key, value] {
+                input.extend_from_slice(part.as_bytes());
+                input.push(0);
+            }
+        }
+        command.stdin = Some(crate::backend::PrivateInput(input));
     }
 
     /// A bind's destination: bwrap mounts it there.
@@ -780,6 +802,24 @@ mod tests {
         assert!(args.contains("--unshare-net"));
         assert!(args.contains("--clearenv"));
         assert!(args.contains("--chdir /home/me/proj"));
+    }
+
+    /// #328: the person's secrets go to bwrap's stdin (`--args 0`), never into its argv, where any local user reads
+    /// them; `Debug` shows neither.
+    #[test]
+    fn private_env_goes_through_stdin_never_the_argv() {
+        let mut command = Bwrap.command(&base(), &["bash".into(), "-c".into(), "x -- y".into()], &default_fs()).unwrap();
+        let env = crate::backend::PrivateEnv(vec![("MARV_SECRET_FLY_TOKEN".into(), "fly-guard-0123456789".into())]);
+        Bwrap.add_private_env(&mut command, &env);
+        let argv: Vec<String> = command.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!argv.iter().any(|a| a.contains("fly-guard")), "{argv:?}");
+        let sep = argv.iter().position(|a| a == "--").unwrap();
+        assert_eq!(&argv[sep - 2..sep], ["--args", "0"]);
+        assert_eq!(&argv[sep + 1..], ["bash", "-c", "x -- y"]);
+        let stdin = command.stdin.as_ref().unwrap();
+        assert_eq!(stdin.0, b"--setenv\0MARV_SECRET_FLY_TOKEN\0fly-guard-0123456789\0");
+        let shown = format!("{command:?} {env:?}");
+        assert!(!shown.contains("fly-guard") && shown.contains("MARV_SECRET_FLY_TOKEN"), "{shown}");
     }
 
     #[test]
@@ -1239,11 +1279,17 @@ mod tests {
 
     #[test]
     fn a_config_folder_outside_the_home_is_hidden_with_its_skills_shown() {
-        let fs = Fake::listed(&[("/srv/marv-config", &[("config.json", F), ("skills", Dir)]), ("/home/me", &[])]);
+        let fs = Fake::listed(&[
+            ("/srv/marv-config", &[("config.json", F), ("skills", Dir), ("plugins", Dir), ("plugins.json", F)]),
+            ("/home/me", &[]),
+        ]);
         let args = joined(&SandboxOptions { config_dir: Some("/srv/marv-config".into()), ..base() }, &fs);
         let hidden = last(&args, "--tmpfs /srv/marv-config");
         assert!(hidden > last(&args, "--bind /home/me/proj"), "{args}");
         assert!(last(&args, "--ro-bind /srv/marv-config/skills /srv/marv-config/skills") > hidden, "{args}");
+        // #313: installed plugins too, read-only; never plugins.json.
+        assert!(last(&args, "--ro-bind /srv/marv-config/plugins /srv/marv-config/plugins") > hidden, "{args}");
+        assert!(!args.contains("plugins.json"), "{args}");
         // Never one that holds the project.
         let args = joined(&SandboxOptions { config_dir: Some("/home/me".into()), ..base() }, &fs);
         assert_eq!(args.matches("--tmpfs /home/me ").count(), 1, "only the stand-in: {args}");

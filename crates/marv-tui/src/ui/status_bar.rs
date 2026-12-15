@@ -12,7 +12,8 @@
 //! `12.3k tokens`, plus `· 87% cached` when the provider reports cache hits (OpenRouter): the
 //! prompt-cache hit rate, the number that says whether the append-only history is working. Cost is
 //! the session total: `$0.042`, `~$0.042` (estimated from prices), `<$0.001`, or `local` (Ollama).
-//! Model and cwd go through `printable()`.
+//! Model and cwd go through `printable()`. With a status line command (#312, `statusLine` in the user's config), its
+//! output takes the right side's place; the left side stays.
 //!
 //! Rounding: JS's `toFixed` and `Math.round` round halves up, Rust's float formatting rounds them
 //! to even (1250 tokens is "1.3k" in Marv, would be "1.2k"); the token counts use integer
@@ -28,6 +29,24 @@ use unicode_width::UnicodeWidthStr;
 
 use super::theme;
 use crate::view::{StatusInfo, Totals};
+
+/// #319: the most background-subagent chips drawn above the prompt (Marv runs at most 4 at once).
+pub const MAX_AGENT_CHIPS: usize = 4;
+
+/// #319: a running background subagent's chip, one line above the prompt: ` ◇ agent-2 · explore · … · grep foo`,
+/// cut to the width. `/agents` lists them (and stops one).
+pub fn agent_chip(line: &str, width: u16) -> Line<'static> {
+    super::select::truncate_end(
+        Line::from(vec![
+            Span::styled(" ◇ ", Style::new().fg(theme::ACCENT)),
+            Span::styled(printable(line), Style::new().fg(theme::DIM)),
+        ]),
+        width,
+    )
+}
+
+/// #303: what the bar says while the session is in plan mode.
+pub const PLAN_MODE: &str = "plan mode";
 
 /// "12.3k" style token counts (Marv `tokens` in usage.ts).
 pub fn tokens(n: u64) -> String {
@@ -128,6 +147,9 @@ pub struct StatusBar<'a> {
     pub flash: Option<&'a str>,
     /// From format_usage + cost_text, once a request has been made.
     pub usage: Option<String>,
+    /// #312: the user's status line command's output, in place of usage · model · cwd. The left side (yolo, the hint)
+    /// stays: what runs without asking is always shown, whatever a script prints.
+    pub custom: Option<&'a str>,
     pub busy: bool,
     /// Subagents running right now.
     pub agents: usize,
@@ -174,6 +196,10 @@ impl StatusBar<'_> {
         let show_yolo = self.info.is_some_and(|i| i.yolo) && !self.confirm_exit && self.flash.is_none();
         let color = if self.confirm_exit { theme::WARNING } else { theme::DIM };
         let mut spans = Vec::new();
+        if self.show_plan() {
+            spans.push(Span::styled(PLAN_MODE, Style::new().fg(theme::WARNING)));
+            spans.push(Span::styled(" · ", Style::new().fg(color)));
+        }
         if show_yolo {
             spans.push(Span::styled("yolo", Style::new().fg(theme::ACCENT)));
             spans.push(Span::styled(" · ", Style::new().fg(color)));
@@ -192,6 +218,11 @@ impl StatusBar<'_> {
         Line::from(spans)
     }
 
+    /// #303: "plan mode" first on the left while the session is in it (never cut off, like yolo).
+    fn show_plan(&self) -> bool {
+        self.info.is_some_and(|i| i.plan) && !self.confirm_exit && self.flash.is_none()
+    }
+
     /// "1 running" while background processes run (and nothing hides it): clickable, like ctrl+p.
     fn running_text(&self) -> Option<String> {
         let running = self.info.map_or(0, |i| i.processes);
@@ -205,14 +236,22 @@ impl StatusBar<'_> {
             return None;
         }
         let show_yolo = self.info.is_some_and(|i| i.yolo) && !self.confirm_exit && self.flash.is_none();
-        let from = area.x + 1 + if show_yolo { "yolo · ".width() as u16 } else { 0 };
+        let plan = if self.show_plan() { format!("{PLAN_MODE} · ").width() as u16 } else { 0 };
+        let from = area.x + 1 + plan + if show_yolo { "yolo · ".width() as u16 } else { 0 };
         let to = (from + text.width() as u16).min(area.right().saturating_sub(1));
         (from < to).then_some((area.y, from, to))
     }
 
-    /// The right side, before truncation: usage · model · cwd.
+    /// The right side, before truncation: usage · model · style (#310, when not default) · cwd.
     pub fn right(&self) -> String {
-        let (model, cwd) = self.info.map_or((String::new(), String::new()), |i| (printable(&i.model), printable(&i.cwd)));
+        if let Some(custom) = self.custom {
+            // Printable already (the session's `first_line`); again here, as for everything the bar draws.
+            return printable(custom);
+        }
+        let (mut model, cwd) = self.info.map_or((String::new(), String::new()), |i| (printable(&i.model), printable(&i.cwd)));
+        if let Some(style) = self.info.and_then(|i| i.style.as_deref()) {
+            model.push_str(&format!(" · {} style", printable(style)));
+        }
         match &self.usage {
             Some(usage) => format!("{usage} · {model} · {cwd}"),
             None => format!("{model} · {cwd}"),
@@ -244,7 +283,13 @@ mod tests {
     use super::*;
 
     fn usage(prompt: u64, completion: u64, cached: Option<u64>) -> Usage {
-        Usage { prompt_tokens: prompt, completion_tokens: completion, cached_tokens: cached, cost: None }
+        Usage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            cached_tokens: cached,
+            cost: None,
+            cache_write_tokens: None,
+        }
     }
 
     fn line(bar: &StatusBar, width: u16) -> String {
@@ -303,6 +348,9 @@ mod tests {
             context_length: None,
             processes: 0,
             mail: 0,
+            style: None,
+            plan: false,
+            agents: Vec::new(),
         };
         let idle = StatusBar { info: Some(&info), ..Default::default() };
         assert_eq!(idle.left().to_string(), "yolo · /help · PgUp/PgDn · ctrl+c exit");
@@ -379,7 +427,31 @@ mod tests {
         let narrow = line(&bar, 50);
         assert!(narrow.starts_with(" /help · PgUp/PgDn · ctrl+c exit"));
         assert!(narrow.trim_end().ends_with(" …~/Projects/app"), "{narrow}");
+        // #310: a style other than default is named; default never is (the session leaves it out).
+        let styled = StatusInfo { style: Some("general".into()), ..info.clone() };
+        let bar = StatusBar { info: Some(&styled), ..Default::default() };
+        assert!(line(&bar, 100).trim_end().ends_with("openrouter/some-model · general style · ~/Projects/app"));
+        // With plan mode (#303) too: plan mode on the left, the style on the right.
+        let both = StatusInfo { plan: true, ..styled.clone() };
+        let shown = line(&StatusBar { info: Some(&both), ..Default::default() }, 120);
+        assert!(shown.trim_start().starts_with(PLAN_MODE) && shown.contains("· general style ·"), "{shown}");
         assert_eq!(truncate_start("abcdef", 4), "…def");
         assert_eq!(truncate_start("abc", 4), "abc");
+    }
+
+    /// #312: a status line command's output replaces the right side; yolo and the hint stay on the left.
+    #[test]
+    fn a_custom_line_takes_the_right_side_and_yolo_stays() {
+        let info = StatusInfo { model: "m".into(), cwd: "~/app".into(), yolo: true, ..Default::default() };
+        let bar = StatusBar {
+            info: Some(&info),
+            usage: Some("1.2k tokens".into()),
+            custom: Some("main ✓ \x1b[31m$0.12"),
+            ..Default::default()
+        };
+        let drawn = line(&bar, 100);
+        assert!(drawn.starts_with(" yolo · /help"), "{drawn}");
+        assert!(drawn.trim_end().ends_with("main ✓ $0.12"), "{drawn}");
+        assert!(!drawn.contains("1.2k tokens") && !drawn.contains("~/app"), "{drawn}");
     }
 }

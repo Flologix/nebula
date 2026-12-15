@@ -65,7 +65,7 @@ pub fn tool_run_from(outcome: ToolOutcome, note: Option<&str>) -> ToolRun {
     let ToolOutcome { result, label } = outcome;
     let display = ToolDisplay { diff: result.diff.clone(), plan: result.plan.clone() };
     let (declined, provenance, changed, door) = (result.declined, result.provenance, result.changed.clone(), result.door);
-    let invalid = result.invalid.clone();
+    let (invalid, ends_turn) = (result.invalid.clone(), result.ends_turn);
     let approval = approval_record(result.approval.clone());
     let mut core = result.into_core();
     // Tainting sources are data, fenced (docs/SECURITY.md); mesh envelopes are fenced by the switchboard already. An
@@ -76,7 +76,48 @@ pub fn tool_run_from(outcome: ToolOutcome, note: Option<&str>) -> ToolRun {
     if let Some(note) = note {
         core.output = marv_tools::repair::with_note(&core.output, Some(note));
     }
-    ToolRun { result: core, label, declined, provenance, changed, approval, door, invalid, display: Some(Arc::new(display)) }
+    ToolRun {
+        result: core,
+        label,
+        declined,
+        provenance,
+        changed,
+        approval,
+        door,
+        invalid,
+        ends_turn,
+        display: Some(Arc::new(display)),
+        images: Vec::new(),
+    }
+}
+
+/// A turn's tool set after a mid-turn mode change (#303: plan mode approved through `exit_plan`): the specs the loop
+/// sends from its next request (taken once, `AgentOptions::retool`), the tools the runner runs from now on, and whether
+/// the person chose yolo for the rest of the turn.
+#[derive(Default)]
+pub struct Retool(Mutex<RetoolState>);
+
+#[derive(Default)]
+struct RetoolState {
+    specs: Option<Vec<marv_core::ToolSpec>>,
+    tools: Option<Arc<Vec<ToolRef>>>,
+    yolo: bool,
+}
+
+impl Retool {
+    pub fn set(&self, specs: Vec<marv_core::ToolSpec>, tools: Arc<Vec<ToolRef>>, yolo: bool) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = RetoolState { specs: Some(specs), tools: Some(tools), yolo };
+    }
+    /// The new specs, once: the loop sends them from its next request on.
+    pub fn take_specs(&self) -> Option<Vec<marv_core::ToolSpec>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).specs.take()
+    }
+    fn tools(&self) -> Option<Arc<Vec<ToolRef>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).tools.clone()
+    }
+    fn yolo(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).yolo
+    }
 }
 
 /// The loop's tool runner for one turn (main agent or subagent).
@@ -96,11 +137,130 @@ pub struct SessionToolRunner {
     /// marv-rs: how a result's images reach the model (shown, or described for a model that can't read them).
     /// None: they're shown.
     pub vision: Option<Arc<crate::images::Vision>>,
+    /// The main agent's tool set after plan mode is approved mid-turn (#303). None: `tools` for the whole turn.
+    pub retool: Option<Arc<Retool>>,
+    /// The user's preToolUse and postToolUse hooks (#304), the main agent's and its subagents'. None: none run.
+    pub hooks: Option<crate::event_hooks::EventHooks>,
+    /// #321: where the python tool's figures go. None: only named in its results (a subagent, a model that doesn't
+    /// read images).
+    pub figures: Option<FigureRoute>,
+}
+
+/// #321: the python tool's figures as images for the session's model, which reads them (the session decides, per
+/// turn, from `crate::images::vision_of` and `images`).
+#[derive(Debug, Clone, Default)]
+pub struct FigureRoute {
+    /// The session's image folder (`crate::images::images_dir`), so a resumed conversation sends them again. None:
+    /// not saved (no session store).
+    pub store: Option<PathBuf>,
+}
+
+impl FigureRoute {
+    /// The figures of a python call as images: at most [`crate::images::MAX_FIGURES`], each read without following a
+    /// link, checked and re-encoded ([`crate::images::read_figure`]), then saved with the session. One that fails is
+    /// left out with a line for the model (its path is in the result already).
+    pub fn images(&self, figures: &[PathBuf], output: &mut String) -> Vec<marv_core::ImagePart> {
+        let mut images = Vec::new();
+        for path in figures.iter().take(crate::images::MAX_FIGURES) {
+            match crate::images::read_figure(path) {
+                Ok(image) => images.push(image),
+                Err(why) => output.push_str(&format!("\nMarv: a figure couldn't be shown to you: {why}")),
+            }
+        }
+        if figures.len() > crate::images::MAX_FIGURES {
+            output.push_str(&format!(
+                "\nMarv: only the first {} figures are shown to you; open the others by their paths.",
+                crate::images::MAX_FIGURES
+            ));
+        }
+        if let Some(dir) = &self.store
+            && let Err(e) = crate::images::store(dir, &images)
+        {
+            tracing::warn!("figures not saved with the session: {e}");
+        }
+        images
+    }
 }
 
 impl SessionToolRunner {
     pub fn new(ctx: ToolContext, tools: Arc<Vec<ToolRef>>) -> Self {
-        Self { ctx, tools, rewritten: Mutex::default(), nested: None, unroot: None, vision: None }
+        Self {
+            ctx,
+            tools,
+            rewritten: Mutex::default(),
+            nested: None,
+            unroot: None,
+            vision: None,
+            retool: None,
+            hooks: None,
+            figures: None,
+        }
+    }
+
+    /// What it runs now: the turn's tools, or the set plan mode's approval put in their place (#303).
+    fn tools(&self) -> Arc<Vec<ToolRef>> {
+        self.retool.as_ref().and_then(|r| r.tools()).unwrap_or_else(|| self.tools.clone())
+    }
+
+    /// The user's preToolUse hooks on `call` (#304): `Err` with the model's result when one blocked it, else what they
+    /// said about asking. The arguments go to the hooks parsed, never written back into the call (prompt cache).
+    async fn pre_tool_use(
+        &self,
+        call: &ToolCall,
+        cancel: &CancellationToken,
+    ) -> Result<marv_tools::HookPermission, Box<ToolRun>> {
+        use crate::event_hooks::{blocked_call, fields, tool_input};
+        use crate::hooks::HookEvent;
+        let Some(hooks) = self.hooks.as_ref().filter(|h| h.has(HookEvent::PreToolUse, Some(&call.name))) else {
+            return Ok(marv_tools::HookPermission::None);
+        };
+        let input = fields([("tool_name", call.name.clone().into()), ("tool_input", tool_input(&call.arguments))]);
+        let outcome = hooks.run(HookEvent::PreToolUse, Some(&call.name), input, cancel).await;
+        hooks.tell(&outcome.notes);
+        // `ask_user` and `exit_plan` put their question to the person themselves: an approval in front of it (ask), or
+        // one answered for it (allow), would mean nothing. A hook can still block them.
+        let asks_itself = ["ask_user", marv_tools::exit_plan::EXIT_PLAN].contains(&call.name.as_str());
+        let Some(block) = &outcome.block else {
+            return Ok(if asks_itself { marv_tools::HookPermission::None } else { outcome.permission });
+        };
+        // The reason is the hook's output: fenced unless the hook is trusted, and the session is tainted by it.
+        if outcome.taints() {
+            self.ctx.taint.mark(Provenance::Hook);
+        }
+        let mut result = ToolOutput::error(blocked_call(block));
+        result.summary = "blocked by a hook".into();
+        let mut run = tool_run_from(ToolOutcome { result, label: call.name.clone() }, None);
+        self.ctx.secrets.redact_in(&mut run.result.output);
+        Err(Box::new(run))
+    }
+
+    /// The user's postToolUse hooks after `call` ran (#304): what they said, for the model, after the result.
+    async fn post_tool_use(&self, call: &ToolCall, run: &mut ToolRun, cancel: &CancellationToken) {
+        use crate::event_hooks::{after_call, fields, tool_input};
+        use crate::hooks::HookEvent;
+        let Some(hooks) = self.hooks.as_ref().filter(|h| h.has(HookEvent::PostToolUse, Some(&call.name))) else { return };
+        // Only a call that ran: not one declined, stopped or invalid.
+        if run.declined || run.invalid.is_some() || run.approval == ApprovalRecord::Interrupted {
+            return;
+        }
+        let response = serde_json::json!({"output": run.result.output, "is_error": run.result.is_error});
+        let input = fields([
+            ("tool_name", call.name.clone().into()),
+            ("tool_input", tool_input(&call.arguments)),
+            ("tool_response", response),
+        ]);
+        let outcome = hooks.run(HookEvent::PostToolUse, Some(&call.name), input, cancel).await;
+        hooks.tell(&outcome.notes);
+        let said: Vec<_> = outcome.context.iter().filter(|s| !s.text.trim().is_empty()).collect();
+        if said.is_empty() {
+            return;
+        }
+        if outcome.taints() {
+            self.ctx.taint.mark(Provenance::Hook);
+        }
+        let mut note = after_call(&said);
+        self.ctx.secrets.redact_in(&mut note);
+        run.result.output = format!("{}\n\n{note}", run.result.output);
     }
 
     /// The nested instruction files' note for a read_file, edit_file or write_file that worked (#62). The path is
@@ -128,32 +288,49 @@ impl SessionToolRunner {
 impl ToolRunner for SessionToolRunner {
     fn kind(&self, call: &ToolCall) -> ToolKind {
         // An unknown tool fails at once; Execute keeps it out of a concurrent group.
-        self.tools.iter().find(|t| t.name() == call.name).map_or(ToolKind::Execute, |t| t.kind())
+        self.tools().iter().find(|t| t.name() == call.name).map_or(ToolKind::Execute, |t| t.kind())
     }
 
     /// A read runs with its neighbours (#58), unless this call asks (the github tool's writes, Marv #47): approvals
     /// come one at a time, and a "no" stops the calls behind it, as in Marv.
     fn concurrent(&self, call: &ToolCall) -> bool {
-        let tool = self.tools.iter().find(|t| t.name() == call.name);
+        let tools = self.tools();
+        let tool = tools.iter().find(|t| t.name() == call.name);
         let asks = tool.is_some_and(|t| {
             let raw = serde_json::from_str(if call.arguments.is_empty() { "{}" } else { &call.arguments });
             // Judged on the arguments `run_tool` will parse: repaired against the schema (#65).
             let raw = raw.ok().map(|raw| marv_tools::schema_repaired(t.as_ref(), raw).0);
-            raw.and_then(|raw| t.parse(raw).ok()).is_some_and(|input| t.needs_approval(input.as_ref()) == Some(true))
+            raw.and_then(|raw| t.parse(raw).ok()).is_some_and(|input| t.needs_approval(input.as_ref(), &self.ctx) == Some(true))
         });
-        (self.kind(call) == ToolKind::Read && !asks) || marv_tools::is_parallel_call(call, &self.tools)
+        (self.kind(call) == ToolKind::Read && !asks) || marv_tools::is_parallel_call(call, &tools)
     }
 
     async fn run(&self, call: ToolCall, cancel: CancellationToken) -> Result<ToolRun, MarvError> {
         let mut ctx = self.ctx.clone();
-        ctx.cancel = cancel;
+        // Whatever an earlier context said (a subagent's is copied from its `agent` call's): only this call's hooks.
+        ctx.hook_permission = match self.pre_tool_use(&call, &cancel).await {
+            Ok(permission) => permission,
+            Err(blocked) => return Ok(*blocked),
+        };
+        ctx.cancel = cancel.clone();
+        // #303: the plan was approved with yolo: the rest of the turn runs as in yolo (a turn the person started).
+        if self.retool.as_ref().is_some_and(|r| r.yolo()) {
+            ctx.yolo = ctx.mode.auto_approval();
+        }
+        // Plan mode ended mid-turn: `exit_plan` goes with it.
+        if self.retool.as_ref().is_some_and(|r| r.tools().is_some()) {
+            ctx.plan_mode = None;
+        }
         // What these read comes from outside this chat: a team-rooted turn is rooted no longer, whatever they return.
         if let Some(hop) = &self.unroot
             && matches!(call.name.as_str(), "chat_read" | "board_read" | "mesh_call" | "herdr")
         {
             hop.unroot();
         }
-        let outcome = marv_tools::run_tool(&call, &ctx, &self.tools).await;
+        let mut outcome = marv_tools::run_tool(&call, &ctx, &self.tools()).await;
+        // #321: only the python tool's figures (and #320's browser screenshots), only where they go as images; any other
+        // tool's never become one.
+        let figures = std::mem::take(&mut outcome.result.figures);
         let mut note = self.rewritten.lock().unwrap_or_else(|e| e.into_inner()).remove(&call.id);
         if let Some(nested) = self.nested_note(&call, &outcome) {
             note = Some(match note {
@@ -165,6 +342,18 @@ impl ToolRunner for SessionToolRunner {
         if let Some(vision) = &self.vision {
             crate::images::tool_images(vision, &mut run, &call.id).await;
         }
+        if [marv_tools::python::PYTHON, marv_tools::browser::BROWSER].contains(&call.name.as_str())
+            && let Some(route) = &self.figures
+            && !figures.is_empty()
+        {
+            run.images = route.images(&figures, &mut run.result.output);
+            // A figure carries its run's provenance; a screenshot is outside content (the page's pixels): sent, it
+            // taints as an image does (docs/SECURITY.md).
+            if !run.images.is_empty() && run.provenance.taints() {
+                self.ctx.taint.mark(Provenance::Image);
+            }
+        }
+        self.post_tool_use(&call, &mut run, &cancel).await;
         Ok(run)
     }
 }
@@ -186,13 +375,16 @@ pub struct AlwaysScopes {
 pub const NOT_INHERITED: [&str; 5] = ["bash:net:", "bash:net+git:", "web:", "mcp:", "mesh:"];
 
 impl AlwaysScopes {
-    /// A home folder's file changes in one folder (`files:home:<folder>`) are answered only by a person's "always" for
-    /// that folder: a pre-approved "files" means a project's files, and in the home folder it covers nothing.
+    /// A home folder's file changes in one folder (`files:home:<folder>`), and an added folder's (`files:dir:<folder>`,
+    /// #307), are answered only by a person's "always" for that folder: a pre-approved "files" means a project's files,
+    /// and in the home folder it covers nothing.
     pub fn contains(&self, key: &str) -> bool {
         if self.exact.lock().unwrap_or_else(|e| e.into_inner()).contains(key) {
             return true;
         }
-        if key.starts_with(marv_tools::registry::HOME_FOLDER_FILES) {
+        // An added folder's file changes (#307) likewise: "always" works per root, so a pre-approved "files" (the
+        // project's) doesn't reach another folder.
+        if key.starts_with(marv_tools::registry::HOME_FOLDER_FILES) || key.starts_with(marv_tools::registry::ADDED_FOLDER_FILES) {
             return false;
         }
         let seeds = self.seeds.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>();
@@ -303,7 +495,9 @@ pub trait SubagentSink: Send + Sync {
     fn event(&self, call_id: &str, event: &LoopEvent);
 }
 
-/// What the `agent` tool needs from the session (Marv's `AgentHost` object built in `runTurn`).
+/// What the `agent` tool needs from the session (Marv's `AgentHost` object built in `runTurn`). Cloned for a background
+/// subagent's own task (#319): every field is shared or cheap.
+#[derive(Clone)]
 pub struct SessionAgentHost {
     pub agents: Arc<Vec<AgentType>>,
     /// Shown to the subagent ("~/Projects/app").
@@ -329,8 +523,14 @@ pub struct SessionAgentHost {
     pub sink: Arc<dyn SubagentSink>,
     /// The switchboard: each subagent gets a plug of its own (`crate::mesh::SubagentPlug`). None: no mesh.
     pub mesh: Option<crate::mesh::MeshAccess>,
-    /// The session offers web_fetch (`SessionOptions::web`): a subagent never gets it where its parent doesn't.
+    /// The session offers web_fetch and web_search (`SessionOptions::web`): a subagent never gets them where its parent
+    /// doesn't.
     pub web: bool,
+    /// #319: the session's subagents (ids, background runs, kept conversations), shared by every turn.
+    pub subagents: crate::background::Subagents,
+    /// The user's lifecycle hooks (#304): a subagent's calls go past preToolUse and postToolUse like the main
+    /// agent's, and its end past subagentStop. None: none.
+    pub hooks: Option<crate::event_hooks::EventHooks>,
 }
 
 impl SessionAgentHost {
@@ -363,11 +563,20 @@ impl AgentHost for SessionAgentHost {
     async fn run(&self, input: &AgentInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         crate::subagent::run_subagent(self, input, ctx).await
     }
+
+    async fn start(&self, input: &AgentInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        crate::subagent::start_subagent(self, input, ctx).await
+    }
+
+    async fn send(&self, id: &str, message: &str, background: bool, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        crate::subagent::send_to_subagent(self, id, message, background, ctx).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use marv_tools::Scope;
 
     struct Counting(Mutex<Vec<String>>, Decision);

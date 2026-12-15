@@ -198,7 +198,7 @@ mod tests {
     fn a_request_carries_only_the_newest_images() {
         let image = |n: usize| Image { media_type: "image/png".into(), data: String::new(), source: format!("{n}.png") };
         let images = |ns: &[usize]| ChatTurn::Images { images: ns.iter().map(|&n| image(n)).collect() };
-        let user = ChatTurn::User { text: "look".into() };
+        let user = ChatTurn::User { text: "look".into(), images: Vec::new() };
         let history = [images(&[1, 2]), user.clone(), images(&[3]), images(&[4, 5]), user, images(&[6])];
         // 6, then 4+5, then 3 make four: 1+2 are named only.
         assert_eq!(shown(&history), [false, false, true, true, false, true]);

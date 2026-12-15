@@ -8,6 +8,8 @@
 //!   in its next call; it suggests `write_file` only when the parent folder exists (a mistyped folder would become a
 //!   stray copy).
 //! - A forgiving match says which one applied ([`fuzzy_note`]), the Unicode tier (#60) included.
+//! - #314: not found in a `.ipynb` adds a pointer to `notebook_edit` (the model likely copied from read_file's cell
+//!   view, which isn't the file's JSON).
 //! - After the change, `syntax::broken_by` adds a `Marv:` note when the change broke the file's syntax.
 //! - Yolo: `auto_safe` outside `.git` (`touches_git`, through symlinks), re-checked at apply time (`refuse_git`).
 //! - marv-rs: a protected path (`marv_sandbox::protected_rule`) asks even in yolo, and so does a `package.json` edit
@@ -28,7 +30,7 @@ use crate::diff::{change_summary, diff_text, shown_diff};
 use crate::edit_match::{EditResult, Fuzzy, apply_edit, closest_lines};
 use crate::file_lock::with_file_lock;
 use crate::files::{
-    check_write_set, is_directory, project_path, refuse_git, require_regular_file, resolve_in_project, touches_git,
+    check_write_set, is_directory, project_path, refuse_git_in, require_regular_file, resolve_in_project, touches_git,
 };
 use crate::read_file::numbered_line;
 use crate::repair::repair_path_field;
@@ -103,7 +105,7 @@ pub fn not_found(shown: &str, text: &str, old_string: &str) -> String {
 pub async fn plan(input: &EditFileInput, ctx: &ToolContext) -> Result<Plan, ToolError> {
     let absolute = resolve_in_project(ctx, &input.path)?;
     if ctx.confined {
-        refuse_git(&ctx.root, &absolute)?;
+        refuse_git_in(ctx, &absolute)?;
     }
     let shown = project_path(&ctx.root, &absolute);
     // A chat role's write set: outside it, nothing is planned (so nothing is asked or written).
@@ -124,7 +126,15 @@ pub async fn plan(input: &EditFileInput, ctx: &ToolContext) -> Result<Plan, Tool
         EditResult::Ambiguous { count } => Err(ToolError(format!(
             "old_string appears {count} times in {shown}. Include more of the surrounding lines so it matches exactly once, or set replace_all to change all {count}."
         ))),
-        EditResult::NotFound => Err(ToolError(not_found(&shown, &before, &input.old_string))),
+        EditResult::NotFound => {
+            // #314: read_file shows a notebook as cells, which aren't the file's text.
+            let notebook = if absolute.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb")) {
+                " To change a notebook's cells, use notebook_edit."
+            } else {
+                ""
+            };
+            Err(ToolError(format!("{}{notebook}", not_found(&shown, &before, &input.old_string))))
+        }
         EditResult::Applied { text, count, fuzzy } => Ok(Plan { absolute, shown, before, after: text, count, fuzzy }),
     }
 }
@@ -248,11 +258,22 @@ impl Tool for EditFile {
             Some(problem) => format!("\n\n{}", syntax_note(&planned.shown, &problem, &formatted.content, true)),
             None => String::new(),
         };
+        // #187: what the language servers now see that they didn't before.
+        let lsp = crate::lsp::after_edit(
+            ctx,
+            &[crate::lsp::Edited {
+                shown: &planned.shown,
+                absolute: &planned.absolute,
+                before: Some(&planned.before),
+                after: &formatted.content,
+            }],
+        )
+        .await;
         let plural = if planned.count == 1 { "" } else { "s" };
         let summary = change_summary(&diff);
         let mut result = ToolOutput::ok(
             format!(
-                "Edited {}: replaced {} occurrence{} ({summary} lines).{fuzzy}{notes}{broken}",
+                "Edited {}: replaced {} occurrence{} ({summary} lines).{fuzzy}{notes}{broken}{lsp}",
                 planned.shown, planned.count, plural
             ),
             summary,
@@ -280,12 +301,28 @@ pub(crate) fn package_json(path: &str, ctx: &ToolContext) -> Option<std::path::P
     (absolute.file_name()? == "package.json").then_some(absolute)
 }
 
-/// What "always" covers for a file change: every file change ("files"), or, when the project is the home folder (or
-/// holds it) and every path lies in one visible two-level folder of the home (`marv_sandbox::home::home_subfolder`),
-/// file changes in that folder only (`registry::HOME_FOLDER_FILES`). Any other home-folder change keeps "files", which
-/// is asked every time there (`registry::home_file_write`).
+/// What "always" covers for a file change: every file change in the project ("files"); file changes in one of the
+/// session's added folders when every path lies in that one (`registry::ADDED_FOLDER_FILES` and its real path, #307:
+/// "always" works per root); or, when the project is the home folder (or holds it) and every path lies in one visible
+/// two-level folder of the home (`marv_sandbox::home::home_subfolder`), file changes in that folder only
+/// (`registry::HOME_FOLDER_FILES`). Any other home-folder change keeps "files", which is asked every time there
+/// (`registry::home_file_write`).
 pub(crate) fn files_scope(paths: &[&str], ctx: &ToolContext) -> Scope {
     let everything = Scope { key: "files".into(), description: "file changes".into() };
+    let roots: Vec<Option<std::path::PathBuf>> = paths
+        .iter()
+        .map(|path| resolve_in_project(ctx, path).ok().and_then(|a| crate::files::added_root(ctx, &a).map(Into::into)))
+        .collect();
+    if roots.iter().any(Option::is_some) {
+        // One added folder for every path, or a key no other change shares: neither a project's "always" nor another
+        // folder's covers a change here.
+        let mut named: Vec<String> = roots.iter().map(|r| r.as_deref().unwrap_or(&ctx.root).display().to_string()).collect();
+        named.dedup();
+        return Scope {
+            key: format!("{}{}", crate::registry::ADDED_FOLDER_FILES, named.join("|")),
+            description: format!("file changes in {}", named.join(", ")),
+        };
+    }
     if ctx.home.as_os_str().is_empty() || paths.is_empty() || !marv_sandbox::home_project(&ctx.root, &ctx.home) {
         return everything;
     }
@@ -303,8 +340,9 @@ pub(crate) fn files_scope(paths: &[&str], ctx: &ToolContext) -> Scope {
     Scope { key: format!("{}{shown}", crate::registry::HOME_FOLDER_FILES), description: format!("file changes in ~/{shown}") }
 }
 
-/// The protected rule a project path falls under (marv-rs); a path outside the project is left to `resolve_in_project`.
-/// When the project is the home folder (or holds it), the home's dotfiles and git hooks folders are protected too
+/// The protected rule a path falls under (marv-rs); a path outside the project is left to `resolve_in_project`. In an
+/// added folder (#307), that folder's rules, as if it were the project (its `.git`, `AGENTS.md`, `.envrc`...). When the
+/// project is the home folder (or holds it), the home's dotfiles and git hooks folders are protected too
 /// (`marv_sandbox::protected::home_rule`): this tool writes outside the sandbox.
 pub(crate) fn protected_target(path: &str, ctx: &ToolContext) -> Option<marv_sandbox::ProtectedRule> {
     let absolute = resolve_in_project(ctx, path).ok()?;
@@ -313,8 +351,16 @@ pub(crate) fn protected_target(path: &str, ctx: &ToolContext) -> Option<marv_san
     if crate::files::outside_project(ctx, &absolute) {
         return marv_sandbox::protected::home_rule(&ctx.root, &ctx.home, &absolute);
     }
+    let fails_closed = Some(marv_sandbox::ProtectedRule::GitDir);
+    if let Some(root) = crate::files::added_root(ctx, &absolute) {
+        let rule = marv_sandbox::protected_rule(root, &absolute).unwrap_or(fails_closed);
+        // An added folder outside the project has no project rule on top; one inside it (a home-folder project) does.
+        if rule.is_some() || marv_sandbox::resolve_in_project(&ctx.root, &absolute.to_string_lossy(), &ctx.home).is_err() {
+            return rule.or_else(|| marv_sandbox::protected::home_rule(&ctx.root, &ctx.home, &absolute));
+        }
+    }
     marv_sandbox::protected_rule(&ctx.root, &absolute)
-        .unwrap_or(Some(marv_sandbox::ProtectedRule::GitDir))
+        .unwrap_or(fails_closed)
         .or_else(|| marv_sandbox::protected::home_rule(&ctx.root, &ctx.home, &absolute))
 }
 

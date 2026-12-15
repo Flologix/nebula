@@ -11,7 +11,7 @@ grep -rn 'todo!("port' crates/<crate>             # in one crate
 
 | Crate | Doc | Pure logic already ported, with tests | Left (`todo!`) |
 |---|---|---|---|
-| marv-core | — | All: types, `printable`, `estimate_tokens` (#63: the one copy) | — |
+| marv-core | — | All: types, `printable`, `estimate_tokens` (#63: the one copy), `permits` (Flologix/marv-os#6) | — |
 | marv-fs | [fs.md](subsystems/fs.md) | All: `write_private`, `with_file_lock` (cross-process) | — |
 | marv-provider | [provider.md](subsystems/provider.md) | All of Marv's provider: SSE/NDJSON, the OpenRouter and Ollama streaming loops with retries, `create_provider`, `ConfigFactory`, `list_models`, errors; cache breakpoints (#56), reasoning round-trip (#57), continue after a dropped stream and jitter (#64), context-overflow detection (#63) | — |
 | marv-agent | [agent.md](subsystems/agent.md) | The loop (`run_agent`, all of `agent.test.ts`), repetition guards, parallel reads (#58), wrap-up at the step limit (#59), compaction v1, compaction v2 (#63: template, tail, rolling, overflow recovery; default v1 until the eval) | Continue after a dropped stream (#64) |
@@ -85,4 +85,5 @@ Each one is recorded in the module doc that makes it:
   - schema keys are sorted. This is still byte-stable, but differs from Marv's key order; the oracle compares requests with TypeScript Marv's as canonical JSON and checks only each run's own requests byte for byte (the prefix rule), so this passes without `preserve_order` (oracle.md);
   - lengths are counted in `char`s.
 - **MCP trust:** the key is canonical JSON, so project servers need trusting once more.
+- **Ending a turn:** the main prompt's `# Ending a turn` (`marv_session::prompt::ENDING_A_TURN`) asks for a short report after a change (what changed, how it was checked or that it wasn't, what's left), and the loop gives one note per turn when a reply says the tests or the build pass with nothing run since the turn's last change (marv-agent's `claims`, `docs/subsystems/agent.md`). Marv has neither.
 - **Send now:** Alt+Enter (TUI) puts a message into the running turn at its next step boundary (marv-agent's `send_now`, `docs/subsystems/agent.md`). Marv had no way to talk to a running turn. Enter during a turn queues the message for after it (#184; marv-cli's bridge holds the queue, shared with mesh-woken turns; `docs/subsystems/tui.md`); Marv dropped it.

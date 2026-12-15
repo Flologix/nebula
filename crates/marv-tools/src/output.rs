@@ -91,10 +91,23 @@ pub fn spill_whole(text: &str, dir: &Path, call_id: &str, source: Provenance) ->
     save(text, dir, call_id, source)
 }
 
+/// `text` saved whole in `dir` (a session's folder) as `<call id>[.<source>].<ext>`: a file meant for another program
+/// (the db tool's CSV). Returns its path.
+pub fn save_as(text: &str, dir: &Path, call_id: &str, source: Provenance, ext: &str) -> std::io::Result<PathBuf> {
+    save_ext(text, dir, call_id, source, ext)
+}
+
 /// What a call's long result goes through: [`spill_cut`] into the session's folder (`ToolContext::tool_output`),
 /// or the plain cut where there's none or the save fails. `source`: where the text came from (the tool's provenance),
 /// kept in the file's name so a read gives it back ([`saved_provenance`]).
+///
+/// The secrets (Marv's and the person's, #328) are taken out first: the whole copy is saved in Marv's folder, and
+/// `run_tool`'s redaction only reaches the cut text.
 pub fn cut_for_call(text: &str, ctx: &ToolContext, source: Provenance) -> String {
+    let mut text = text.to_string();
+    ctx.secrets.redact_in(&mut text);
+    ctx.user_secrets.redact_in(&mut text);
+    let text = text.as_str();
     match &ctx.tool_output {
         Some(dir) => {
             spill_cut(text, dir, ctx.call_id.as_deref().unwrap_or("call"), source).unwrap_or_else(|_| cut_for_model(text))
@@ -113,7 +126,8 @@ fn source_tag(source: Provenance) -> Option<String> {
 /// The source of a saved output, from its name (`<call id>[-n][.<source>].txt`; a call id has no dots). A name with
 /// a tag Marv doesn't know is MCP's: the strictest reading (fenced, taints).
 pub fn saved_provenance(path: &Path) -> Provenance {
-    let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".txt")) else {
+    let name = path.file_name().and_then(|n| n.to_str());
+    let Some(stem) = name.and_then(|n| n.strip_suffix(".txt").or_else(|| n.strip_suffix(".csv"))) else {
         return Provenance::Mcp;
     };
     match stem.split_once('.') {
@@ -163,11 +177,15 @@ pub fn saved_outputs(dir: &Path, call_id: &str) -> Vec<PathBuf> {
 /// Writes `text` to a new `<call id>[.<source>].txt` in `dir` (0600; `-1`, `-2`… when the name is taken). Returns its
 /// path.
 fn save(text: &str, dir: &Path, call_id: &str, source: Provenance) -> std::io::Result<PathBuf> {
+    save_ext(text, dir, call_id, source, "txt")
+}
+
+fn save_ext(text: &str, dir: &Path, call_id: &str, source: Provenance, ext: &str) -> std::io::Result<PathBuf> {
     std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(dir)?;
     let name = saved_stem(call_id);
     let tag = source_tag(source).map_or(String::new(), |t| format!(".{t}"));
     for n in 0.. {
-        let path = if n == 0 { dir.join(format!("{name}{tag}.txt")) } else { dir.join(format!("{name}-{n}{tag}.txt")) };
+        let path = if n == 0 { dir.join(format!("{name}{tag}.{ext}")) } else { dir.join(format!("{name}-{n}{tag}.{ext}")) };
         match std::fs::OpenOptions::new().write(true).create_new(true).create_mode(0o600).open(&path) {
             Ok(mut file) => {
                 file.write_all(text.as_bytes())?;

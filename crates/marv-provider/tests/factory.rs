@@ -30,7 +30,7 @@ fn openrouter(base_url: &str, thinking: bool) -> ProviderConfig {
 }
 
 fn hi() -> Vec<ChatTurn> {
-    vec![ChatTurn::User { text: "hi".into() }]
+    vec![ChatTurn::user("hi")]
 }
 
 async fn body_sent(thinking: bool, reasoning: Option<ReasoningSupport>) -> Value {
@@ -181,6 +181,7 @@ async fn error_of(status: u16, config: ProviderConfig, hints: Option<ErrorHints>
         }
         ProviderKind::Ollama => server.url(),
         ProviderKind::ChatGpt => unreachable!("signs in"),
+        ProviderKind::Anthropic => unreachable!("always Anthropic's own API"),
         ProviderKind::Custom | ProviderKind::LlamaCpp => unreachable!("its base URL is the endpoint's"),
     };
     let provider = create_provider(&ProviderConfig { base_url, ..config }, None, hints);

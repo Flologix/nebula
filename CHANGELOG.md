@@ -8,6 +8,7 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ### Added
 
+- **Marv 0.19 in Nebula.** Marv chats in the desktop and Nebula Cloud run Marv 0.19.0 (merged from Flologix/marv; Nebula's copy had forked before 0.16.4), keeping Nebula's own changes (mesh, teams, roles, grants, the kernel, the Windows sandbox, images the desktop pastes). New in Marv chats: plan mode, `/rewind` and `/fork`, background subagents and follow-ups, hooks, `/context`, web search, reading PDFs and office files, the `test`, `codemod`, `python`, `db`, `notebook_edit`, `wait` and `code` (language servers) tools, plugins, output styles, wake-ups, replies that lead with the outcome and say what needs you, and per-request permits for hosts running many agents. Anthropic is a provider with your own key in `marv` (not yet in the desktop's setup). `marv login`, `logout` and `plan` stay out: signing in is the Flologix account's.
 - Marv desktop: **Grok Build, GitHub Copilot and Hermes** as agents, matching Nebula Cloud: ACP presets (`grok agent stdio`, `copilot --acp --stdio`, `hermes acp`) with install hints, config folders and env prefixes; the terminal agents are renamed Grok Build (install from x.ai/cli, found in `~/.grok/bin` too) and GitHub Copilot, and listed after Antigravity. See plans and the agent limit's link open https://www.flologixai.com/nebula/cloud.
 
 ### Fixed

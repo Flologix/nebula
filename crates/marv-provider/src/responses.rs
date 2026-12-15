@@ -38,6 +38,8 @@
 //!   `/model` makes a new one), which OpenAI uses to route a session's requests to the same prompt cache. Without it
 //!   cache hits were left to chance (36% of a session's input in one run), and on a plan uncached input runs the
 //!   allowance down faster.
+//! - **#175 images**: a user turn's images go first in its message, as `input_image` parts with a data URL in
+//!   `image_url`, then its `input_text`.
 //! - **Stream errors** come as `{"type":"error","error":{"code","message"}}` (#264: a plan's usage limit is sent this
 //!   way, after the 200); the older top-level `code`/`message` is still read.
 
@@ -123,10 +125,10 @@ pub struct ResponsesOptions {
 pub struct ContentPart {
     #[serde(rename = "type")]
     pub kind: &'static str,
-    /// Never empty in a text part; an image part has none.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub text: String,
-    /// marv-rs: an `input_image` part's `data:` URL.
+    /// A text part's text; an image part has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// #175 (and marv-rs's tool images): an `input_image` part's data URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_url: Option<String>,
 }
@@ -233,7 +235,26 @@ pub struct ResponsesRequest<'a> {
 }
 
 fn message(role: &'static str, kind: &'static str, text: &str) -> InputItem {
-    InputItem::Message { kind: "message", role, content: vec![ContentPart { kind, text: text.to_string(), image_url: None }] }
+    InputItem::Message {
+        kind: "message",
+        role,
+        content: vec![ContentPart { kind, text: Some(text.to_string()), image_url: None }],
+    }
+}
+
+/// A user message with images (#175): each as an `input_image` part, then the text.
+fn user_message(text: &str, images: &[marv_core::ImagePart]) -> InputItem {
+    let mut content: Vec<ContentPart> = images
+        .iter()
+        .map(|image| match image.present() {
+            true => ContentPart { kind: "input_image", text: None, image_url: Some(image.data_url()) },
+            false => ContentPart { kind: "input_text", text: Some(image.missing_note()), image_url: None },
+        })
+        .collect();
+    if !text.is_empty() || content.is_empty() {
+        content.push(ContentPart { kind: "input_text", text: Some(text.to_string()), image_url: None });
+    }
+    InputItem::Message { kind: "message", role: "user", content }
 }
 
 /// The reasoning items of a turn's reasoning worth sending back: Responses `reasoning` items, without their `id`.
@@ -252,7 +273,8 @@ pub fn to_input(history: &[ChatTurn], namespace: Option<&'static str>) -> Vec<In
     let carried = marv_core::image::shown(history);
     for (i, turn) in history.iter().enumerate() {
         match turn {
-            ChatTurn::User { text } => input.push(message("user", "input_text", text)),
+            ChatTurn::User { text, images } if images.is_empty() => input.push(message("user", "input_text", text)),
+            ChatTurn::User { text, images } => input.push(user_message(text, images)),
             ChatTurn::Assistant { text, tool_calls, reasoning } => {
                 input.extend(reasoning_items(reasoning.as_ref()));
                 // An empty assistant message is noise (a turn of calls only).
@@ -281,13 +303,17 @@ pub fn to_input(history: &[ChatTurn], namespace: Option<&'static str>) -> Vec<In
                             vec![
                                 ContentPart {
                                     kind: "input_text",
-                                    text: format!("[Image {}]", image.describe()),
+                                    text: Some(format!("[Image {}]", image.describe())),
                                     image_url: None,
                                 },
-                                ContentPart { kind: "input_image", text: String::new(), image_url: Some(image.data_url()) },
+                                ContentPart { kind: "input_image", text: None, image_url: Some(image.data_url()) },
                             ]
                         } else {
-                            vec![ContentPart { kind: "input_text", text: marv_core::image::placeholder(image), image_url: None }]
+                            vec![ContentPart {
+                                kind: "input_text",
+                                text: Some(marv_core::image::placeholder(image)),
+                                image_url: None,
+                            }]
                         }
                     })
                     .collect();
@@ -473,6 +499,7 @@ impl ReplyAssembler {
                 prompt_tokens: u.input_tokens,
                 completion_tokens: u.output_tokens,
                 cached_tokens: u.input_tokens_details.as_ref().and_then(|d| d.cached_tokens),
+                cache_write_tokens: None,
                 cost: None,
             });
         }
@@ -872,7 +899,7 @@ mod tests {
 
     fn history() -> Vec<ChatTurn> {
         vec![
-            ChatTurn::User { text: "hi".into() },
+            ChatTurn::user("hi"),
             ChatTurn::Assistant {
                 text: "".into(),
                 tool_calls: vec![ToolCall {
@@ -982,7 +1009,13 @@ mod tests {
                 ProviderEvent::TextDelta("Hel".into()),
                 ProviderEvent::TextDelta("lo".into()),
                 ProviderEvent::Usage(
-                    Usage { prompt_tokens: 100, completion_tokens: 5, cached_tokens: Some(80), cost: None },
+                    Usage {
+                        prompt_tokens: 100,
+                        completion_tokens: 5,
+                        cached_tokens: Some(80),
+                        cost: None,
+                        cache_write_tokens: None
+                    },
                     ReplyEnd { finish_reason: Some("stop".into()), raw_response: None, quota: None, rate_limit: None }
                 ),
                 ProviderEvent::Done { reason: Some("stop".into()) },

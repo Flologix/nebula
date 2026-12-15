@@ -420,6 +420,9 @@ fn registry_reads() -> Vec<String> {
         if shown == "crates/marv-mcp/src/install/registry.rs" {
             continue; // the MCP server catalogue: another registry, of servers to install
         }
+        if shown == "crates/marv-session/src/plugins.rs" {
+            continue; // the installed plugins' list (#313, `plugins.json`): another registry, of plugins
+        }
         let code: String = non_test_code(&std::fs::read_to_string(&file).unwrap()).split_whitespace().collect();
         let mut hits: Vec<String> = Vec::new();
         for needle in ["MeshRegistry", ".registry()", "registry.", "kernel::Registry", "Registry::new"] {
@@ -1277,7 +1280,7 @@ async fn a_rule_woken_turn_leaves_hand_wired_mail_for_the_persons_turn() {
     let first: String = model.requests.lock().unwrap()[0]
         .0
         .iter()
-        .filter_map(|t| if let ChatTurn::User { text } = t { Some(text.clone()) } else { None })
+        .filter_map(|t| if let ChatTurn::User { text, .. } = t { Some(text.clone()) } else { None })
         .collect();
     assert!(first.contains("zq-by-rule") && !first.contains("zq-hand-wired"), "{first}");
     let left = beta.mesh.unread(&parent_id());

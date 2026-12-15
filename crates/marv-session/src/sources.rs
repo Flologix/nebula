@@ -1,7 +1,8 @@
 //! What a session can read from disk, by where it lives (the SDK's `sources`). Ports Marv's `src/sources.ts`.
 //!
 //! - `User`: your `~/.marv`: your own `AGENTS.md` (#62), personal skills and agents, memory (personal and this
-//!   project's: both your own files, never in the repository), and your MCP servers (`mcp.json`).
+//!   project's: both your own files, never in the repository), your MCP servers (`mcp.json`), and what your
+//!   installed plugins add (#313: skills, agent types and MCP servers; `crate::plugins`).
 //! - `Project`: the repository: `AGENTS.md` (or `CLAUDE.md`) and the parent folders' `AGENTS.md` up to the git root
 //!   (#62), `.marv/skills`, `.marv/agents`, and `.mcp.json` (whose servers still start only once trusted, with
 //!   `/mcp trust` in the CLI). Nested `AGENTS.md` files come with the tool results that touch their folders. The
@@ -40,6 +41,8 @@ pub struct Loaded {
     pub roles: Vec<crate::roles::Role>,
     /// The teams a chat may be started in: built-in, the person's, and the project's when trusted (`crate::teams`).
     pub teams: Vec<crate::teams::Team>,
+    /// Always has the built-in output styles (#310), and the person's and a trusted project's.
+    pub styles: Vec<crate::styles::OutputStyle>,
     pub memory: Option<(MemoryPaths, Memories)>,
     pub mcp_servers: Vec<McpServerConfig>,
     /// Files that couldn't be read, and why.
@@ -72,8 +75,13 @@ pub async fn load_sources(
     problems.extend(read.agent_problems);
     problems.extend(read.role_problems);
     problems.extend(read.team_problems);
+    problems.extend(read.style_problems);
     let mcp_servers = if user || project {
-        let loaded = load_mcp_config(root, config_dir, env, Include { personal: user, project });
+        let mut loaded = load_mcp_config(root, config_dir, env, Include { personal: user, project });
+        // #313: installed plugins' servers are the person's, after their own mcp.json.
+        if user {
+            crate::plugins::merge_mcp(&mut loaded, crate::plugins::load_mcp(config_dir, root, env));
+        }
         problems.extend(loaded.problems);
         loaded.servers
     } else {
@@ -93,6 +101,7 @@ pub async fn load_sources(
         agents: read.agents,
         roles: read.roles,
         teams: read.teams,
+        styles: read.styles,
         memory,
         mcp_servers,
         problems,

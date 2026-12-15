@@ -140,7 +140,7 @@ async fn a_peer_can_send_only_mail() {
     );
     let requests = model.requests.lock().unwrap().clone();
     let user = requests[0].0.iter().rev().find_map(|t| match t {
-        marv_core::ChatTurn::User { text } => Some(text.clone()),
+        marv_core::ChatTurn::User { text, .. } => Some(text.clone()),
         _ => None,
     });
     assert!(user.unwrap().contains("<mesh-message from=\"worker-1\""), "read as mail");
@@ -268,7 +268,7 @@ async fn a_timer_note_arrives_fenced_never_as_the_persons_words() {
         .0
         .iter()
         .filter_map(|t| match t {
-            marv_core::ChatTurn::User { text } => Some(text.clone()),
+            marv_core::ChatTurn::User { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect();

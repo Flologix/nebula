@@ -100,6 +100,16 @@ pub struct SavedSession {
     /// refused. Absent: no role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// #308: the person's messages `/rewind` can go back to (`crate::session::rewind`). Absent in older files and
+    /// after a compaction (the summary replaced the turns they pointed into): nothing to rewind to then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<Vec<crate::session::rewind::RewindPoint>>,
+    /// #308: a title of its own (`/fork <title>`, "… (before rewind)"); absent: the first message is the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// #308: the session this one was copied from (`/fork`, or the conversation a `/rewind` left behind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
 }
 
 /// A saved session's checkpoint chain and its turns' reported paths (#16).
@@ -125,11 +135,12 @@ impl SavedSession {
                 for turn in &self.conversation {
                     let marv_core::ChatTurn::Tool { name, .. } = turn else { continue };
                     let source = match name.as_str() {
-                        "web_fetch" | "agent" => Provenance::Web,
+                        "web_fetch" | "web_search" | "agent" => Provenance::Web,
                         "github" => Provenance::Github,
                         n if n.starts_with("mcp") => Provenance::Mcp,
                         n if n.starts_with("mesh") || n == "chat_read" => Provenance::Mesh,
                         "herdr" => Provenance::Herdr,
+                        "db" => Provenance::Database,
                         _ => continue,
                     };
                     if !sources.contains(&source) {
@@ -255,22 +266,28 @@ pub fn new_session(root: &Path, provider: &str, model: &str, now_ms: u64) -> Sav
         pid: None,
         context_budget: None,
         role: None,
+        rewind: None,
+        title: None,
+        forked_from: None,
     }
 }
 
 /// Marv's line that says who woke a turn (`mesh::WakeBy::line`).
 const WOKEN_PREFIX: &str = "Woken by a message from ";
 
-/// The first user message, on one line, at most 56 characters. A chat only a wake started (no user message) takes
-/// Marv's line that says who woke it ("Woken by a message from …"), else its first notice.
+/// Its own title (#308: a fork's, a rewind's copy), else the first user message, on one line, at most 56 characters.
+/// A chat only a wake started (no user message) takes Marv's line that says who woke it ("Woken by a message from …"),
+/// else its first notice.
 pub fn title_of(session: &SavedSession) -> String {
-    let first = session
-        .transcript
-        .iter()
-        .find(|m| m.role == Role::User)
-        .or_else(|| session.transcript.iter().find(|m| m.role == Role::System && m.text.starts_with(WOKEN_PREFIX)))
-        .or_else(|| session.transcript.iter().find(|m| m.role == Role::System))
-        .map_or("(empty)", |m| m.text.as_str());
+    let first = session.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+        session
+            .transcript
+            .iter()
+            .find(|m| m.role == Role::User)
+            .or_else(|| session.transcript.iter().find(|m| m.role == Role::System && m.text.starts_with(WOKEN_PREFIX)))
+            .or_else(|| session.transcript.iter().find(|m| m.role == Role::System))
+            .map_or("(empty)", |m| m.text.as_str())
+    });
     let line = first.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > TITLE_CHARS {
         format!("{}…", line.chars().take(TITLE_CHARS - 1).collect::<String>().trim_end())
@@ -284,6 +301,19 @@ pub fn title_of(session: &SavedSession) -> String {
 pub fn card_of(session: &SavedSession) -> marv_kernel::Card {
     let person = session.transcript.iter().filter(|m| m.role == Role::User).map(|m| m.text.as_str());
     marv_mesh::card::person_card(person, session.updated_at)
+}
+
+/// #308: a copy's title: `base` (a session's title) cut short enough that `suffix` (" (before rewind)") still shows.
+pub fn titled(base: &str, suffix: &str) -> String {
+    let room = TITLE_CHARS.saturating_sub(suffix.chars().count()).max(8);
+    let base = base.split_whitespace().collect::<Vec<_>>().join(" ");
+    let base = base.strip_suffix('…').unwrap_or(&base);
+    let short = if base.chars().count() > room {
+        format!("{}…", base.chars().take(room - 1).collect::<String>().trim_end())
+    } else {
+        base.to_string()
+    };
+    format!("{short}{suffix}")
 }
 
 /// "just now", "5 minutes ago", "yesterday", "3 days ago".
@@ -364,12 +394,53 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Deletes a saved session and its saved pages (#63: a swap folder never outlives its session).
+    /// #308: a copy of one session's saved pages (its swap folder, #63) for another, so a fork's summary can still
+    /// recall them. Best effort: a page that can't be copied is left out (the copy's `recall` then says it's missing).
+    /// Symlinks are never followed or copied.
+    pub fn copy_pages(&self, root: &Path, from: &str, to: &str) {
+        fn copy_dir(from: &Path, to: &Path) {
+            let Ok(entries) = std::fs::read_dir(from) else { return };
+            if std::fs::create_dir_all(to).is_err() {
+                return;
+            }
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let target = to.join(entry.file_name());
+                if kind.is_dir() {
+                    copy_dir(&entry.path(), &target);
+                } else if kind.is_file() {
+                    let _ = std::fs::copy(entry.path(), &target);
+                }
+            }
+        }
+        let source = marv_tools::swap::swap_dir(&self.file(root, from));
+        if std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
+            copy_dir(&source, &marv_tools::swap::swap_dir(&self.file(root, to)));
+        }
+    }
+
+    /// #175: a copy of one session's images for another (a fork, the conversation a rewind leaves), so each session
+    /// owns the files its turns name and deleting one never takes another's. Copied, not shared: a fork is rare and
+    /// images are small, and nothing has to count who still refers to a file. Best effort, like `copy_pages`: an
+    /// image that can't be copied is said to be missing when that session is resumed.
+    pub fn copy_images(&self, root: &Path, from: &str, to: &str) {
+        let source = crate::images::images_dir(&self.file(root, from));
+        if std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir()) {
+            crate::images::copy_dir(&source, &crate::images::images_dir(&self.file(root, to)));
+        }
+    }
+
+    /// Deletes a saved session, its saved pages (#63: a swap folder never outlives its session) and its images (#175).
     pub async fn remove(&self, root: &Path, id: &str) -> std::io::Result<()> {
         let file = self.file(root, id);
         let swap = marv_tools::swap::swap_dir(&file);
         if std::fs::symlink_metadata(&swap).is_ok_and(|m| m.is_dir()) {
             tokio::fs::remove_dir_all(&swap).await?;
+        }
+        // #175: and its images.
+        let images = crate::images::images_dir(&file);
+        if std::fs::symlink_metadata(&images).is_ok_and(|m| m.is_dir()) {
+            tokio::fs::remove_dir_all(&images).await?;
         }
         match tokio::fs::remove_file(&file).await {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -387,8 +458,13 @@ impl SessionStore {
     /// A session file of this project: `None` when missing, damaged, an old format, or another project's.
     async fn read(file: &Path, root: &Path) -> Option<SavedSession> {
         let text = tokio::fs::read_to_string(file).await.ok()?;
-        let session: SavedSession = serde_json::from_str(&text).ok()?;
-        (session.version == VERSION && Path::new(&session.root) == root).then_some(session)
+        let mut session: SavedSession = serde_json::from_str(&text).ok()?;
+        if session.version != VERSION || Path::new(&session.root) != root {
+            return None;
+        }
+        // #175: the attached images' bytes, from their own files (the JSON names them by hash).
+        crate::images::load(&crate::images::images_dir(file), &mut session.conversation);
+        Some(session)
     }
 
     /// This project's sessions, newest first (a tie in the same millisecond: the one started later first, #42).

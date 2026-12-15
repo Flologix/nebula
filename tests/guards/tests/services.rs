@@ -850,6 +850,22 @@ impl marv_tools::AgentHost for Subagents {
     ) -> Result<marv_tools::ToolOutput, marv_tools::ToolError> {
         Ok(marv_tools::ToolOutput::ok("Done.", "done"))
     }
+    async fn start(
+        &self,
+        input: &marv_tools::agent::AgentInput,
+        ctx: &ToolContext,
+    ) -> Result<marv_tools::ToolOutput, marv_tools::ToolError> {
+        self.run(input, ctx).await
+    }
+    async fn send(
+        &self,
+        _id: &str,
+        _message: &str,
+        _background: bool,
+        _ctx: &ToolContext,
+    ) -> Result<marv_tools::ToolOutput, marv_tools::ToolError> {
+        Ok(marv_tools::ToolOutput::ok("Done.", "done"))
+    }
 }
 
 /// **What the person is told about a grant never reaches a model.** A granted turn's first request costs past the
@@ -865,7 +881,13 @@ async fn a_notification_never_reaches_a_model() {
     let id = grant(&store, pair.home.path(), None, SpendCap { usd_micros: 1_000, tokens: 1_000_000 }).await;
     let costly = {
         let mut reply = use_tools(vec![write("w1", "a.txt", "x")]);
-        let usage = marv_core::Usage { prompt_tokens: 10, completion_tokens: 5, cached_tokens: None, cost: Some(0.01) };
+        let usage = marv_core::Usage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            cost: Some(0.01),
+        };
         reply.insert(0, ProviderEvent::Usage(usage, marv_core::ReplyEnd::default()));
         reply
     };

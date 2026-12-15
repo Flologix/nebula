@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub mod command;
 pub mod home;
 pub mod image;
+pub mod permits;
 pub mod printable;
 pub mod process;
 pub use printable::printable;
@@ -41,6 +42,10 @@ pub struct Reasoning(pub serde_json::Value);
 pub enum ChatTurn {
     User {
         text: String,
+        /// #175: images the person attached to this message (a paste, `/image`, `--image`). Empty for nearly every
+        /// turn, and then absent from the saved JSON, so older sessions read and write the same bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImagePart>,
     },
     Assistant {
         text: String,
@@ -57,9 +62,75 @@ pub enum ChatTurn {
     },
     /// marv-rs: images the turn before brought (the person's message, or the step's tool results), shown to the model
     /// ([`image`]). Providers fold it into the message format they speak.
-    Images {
-        images: Vec<image::Image>,
-    },
+    Images { images: Vec<image::Image> },
+}
+
+impl ChatTurn {
+    /// A user turn with text only (what nearly every user turn is).
+    pub fn user(text: impl Into<String>) -> Self {
+        ChatTurn::User { text: text.into(), images: Vec::new() }
+    }
+}
+
+/// An image the person attached to a message (#175), already checked, re-encoded (metadata gone) and downscaled.
+///
+/// The saved session keeps only this description: the bytes go to a file of their own under the sessions folder
+/// (named by `sha256`), never inline base64 in the session JSON. `data` is filled when the image is attached and again
+/// when a session is resumed (checked against `sha256`), and is the exact base64 text every request sends, encoded
+/// once, so each request repeats the same bytes (prompt cache).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagePart {
+    /// `image/png` or `image/jpeg`: what Marv re-encoded it as.
+    pub media_type: String,
+    /// The file's name, or `clipboard`: shown to the person, never sent.
+    pub name: String,
+    /// Hex sha256 of the encoded bytes: the saved file's name and its check when read back.
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    /// Size of the encoded bytes.
+    pub bytes: u64,
+    /// The encoded bytes as standard base64. Empty when a resumed session couldn't read the file back: providers then
+    /// send [`ImagePart::missing_note`] instead.
+    #[serde(skip)]
+    pub data: std::sync::Arc<str>,
+}
+
+impl ImagePart {
+    /// `data:image/png;base64,…`, for the OpenAI-style wires.
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, self.data)
+    }
+
+    /// The bytes are there to send.
+    pub fn present(&self) -> bool {
+        !self.data.is_empty()
+    }
+
+    /// Sent in place of an image whose file is gone (a resumed session whose image was deleted).
+    pub fn missing_note(&self) -> String {
+        format!("(Automatic note from Marv) The image \"{}\" attached here can't be read any more.", self.name)
+    }
+
+    /// The chip shown for it: `[image: shot.png, 120 KB]`.
+    pub fn label(&self) -> String {
+        format!("[image: {}, {}]", self.name, human_size(self.bytes))
+    }
+
+    /// A rough token count: about one token per 750 pixels (Anthropic's rule; the others are close or cheaper).
+    pub fn estimate_tokens(&self) -> u64 {
+        (u64::from(self.width) * u64::from(self.height)).div_ceil(750).max(1)
+    }
+}
+
+/// `512 B`, `120 KB`, `3.4 MB`.
+pub fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{} KB", b.div_ceil(1024)),
+        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+    }
 }
 
 /// How a tool is described to the model: what it does and the JSON schema of its input.
@@ -78,6 +149,10 @@ pub struct Usage {
     pub completion_tokens: u64,
     /// Prompt tokens served from the provider's cache, when reported.
     pub cached_tokens: Option<u64>,
+    /// Prompt tokens written to the provider's cache, when reported (#276: Anthropic bills them above the input
+    /// price). Part of `prompt_tokens`, like the cached ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
     /// USD, when the provider reports it (OpenRouter does).
     pub cost: Option<f64>,
 }
@@ -88,6 +163,10 @@ impl Usage {
         self.prompt_tokens += other.prompt_tokens;
         self.completion_tokens += other.completion_tokens;
         self.cached_tokens = match (self.cached_tokens, other.cached_tokens) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        self.cache_write_tokens = match (self.cache_write_tokens, other.cache_write_tokens) {
             (None, None) => None,
             (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
         };
@@ -314,6 +393,9 @@ pub enum Provenance {
     /// The output of a command that ran with the network (bash with `network: true` or on the host, a background
     /// process started with the network): it can print whatever a server sent it.
     Network,
+    /// What the db tool read from a database (#329): rows and names that an app's users, or whoever else can write to
+    /// that database, put there. Fenced as data and tainting, like a web page.
+    Database,
 }
 
 /// The three kinds of source a piece of text in a model's context can have (`docs/SECURITY.md`, "Provenance and
@@ -337,9 +419,15 @@ impl Provenance {
         match self {
             Self::User | Self::Marv => SourceClass::Authority,
             Self::Project | Self::Subagent => SourceClass::Workspace,
-            Self::Web | Self::Mcp | Self::Mesh | Self::Image | Self::Hook | Self::Herdr | Self::Github | Self::Network => {
-                SourceClass::Outside
-            }
+            Self::Web
+            | Self::Mcp
+            | Self::Mesh
+            | Self::Image
+            | Self::Hook
+            | Self::Herdr
+            | Self::Github
+            | Self::Network
+            | Self::Database => SourceClass::Outside,
         }
     }
 
@@ -579,7 +667,7 @@ pub fn estimate_tokens(text: &str) -> u64 {
 /// [`estimate_tokens`] for one history entry: its text, plus each tool call's name and arguments.
 pub fn estimate_turn_tokens(turn: &ChatTurn) -> u64 {
     match turn {
-        ChatTurn::User { text } => estimate_tokens(text),
+        ChatTurn::User { text, images } => estimate_tokens(text) + images.iter().map(ImagePart::estimate_tokens).sum::<u64>(),
         ChatTurn::Assistant { text, tool_calls, .. } => {
             estimate_tokens(text)
                 + tool_calls.iter().map(|c| estimate_tokens(&c.name) + estimate_tokens(&c.arguments)).sum::<u64>()
@@ -713,8 +801,20 @@ mod tests {
     #[test]
     fn usage_adds_optional_fields() {
         let mut total = Usage::default();
-        total.add(&Usage { prompt_tokens: 10, completion_tokens: 2, cached_tokens: Some(8), cost: None });
-        total.add(&Usage { prompt_tokens: 5, completion_tokens: 1, cached_tokens: None, cost: Some(0.01) });
+        total.add(&Usage {
+            prompt_tokens: 10,
+            completion_tokens: 2,
+            cached_tokens: Some(8),
+            cost: None,
+            cache_write_tokens: None,
+        });
+        total.add(&Usage {
+            prompt_tokens: 5,
+            completion_tokens: 1,
+            cached_tokens: None,
+            cost: Some(0.01),
+            cache_write_tokens: None,
+        });
         assert_eq!(total.prompt_tokens, 15);
         assert_eq!(total.cached_tokens, Some(8));
         assert_eq!(total.cost, Some(0.01));

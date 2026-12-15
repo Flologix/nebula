@@ -230,6 +230,17 @@ pub struct StartResult {
 #[async_trait]
 pub trait ProcessHost: Send + Sync {
     async fn start(&self, command: &str, name: Option<&str>, network: bool) -> Result<StartResult, ToolError>;
+    /// `start`, with the person's secrets its command names (#328) in its own environment only. Default: refused (a
+    /// host that can't keep them out of an argv).
+    async fn start_with_env(
+        &self,
+        _command: &str,
+        _name: Option<&str>,
+        _network: bool,
+        _env: marv_sandbox::PrivateEnv,
+    ) -> Result<StartResult, ToolError> {
+        Err(ToolError::new("This session can't give secrets to a background process."))
+    }
     /// Its last `lines` lines of output (at most `MAX_LOG_LINES`).
     fn logs(&self, name: &str, lines: usize) -> Result<String, ToolError>;
     /// Stops it and forgets it; false when there's none of that name.
@@ -366,6 +377,12 @@ pub trait AgentHost: Send + Sync {
     async fn preview(&self, input: &crate::agent::AgentInput, ctx: &ToolContext) -> Result<Preview, ToolError>;
     /// Runs the subagent (`runSubagent`) and returns its final report.
     async fn run(&self, input: &crate::agent::AgentInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
+    /// #319: starts the subagent in the background and returns at once (its id); its report reaches the main agent
+    /// at a later step boundary.
+    async fn start(&self, input: &crate::agent::AgentInput, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
+    /// #319 (`send_to_agent`): `message` for the subagent `id`: queued for its next step if it's running, otherwise
+    /// it carries on from its kept conversation (in the background with `background`).
+    async fn send(&self, id: &str, message: &str, background: bool, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
 /// The status of one plan item; at most one is `InProgress` at a time (the current item).
@@ -388,6 +405,138 @@ pub struct PlanItem {
 pub trait PlanHost: Send + Sync {
     /// The whole list, replacing the previous one; empty clears the plan.
     fn set(&self, items: Vec<PlanItem>);
+}
+
+/// One choice of an [`ask_user`](crate::ask_user) question (#305).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionOption {
+    /// What the person picks, a few words.
+    pub label: String,
+    /// What picking it means, one short sentence.
+    #[serde(default)]
+    pub description: String,
+    /// The model's recommendation (at most one per question): the picker marks it and starts on it. Left out of the
+    /// JSON when false, so answers files and `marv -p`'s output read as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+}
+
+/// One question of an [`ask_user`](crate::ask_user) call (#305). The picker adds its own "Other" row, where the person
+/// types an answer of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    /// The whole question, ending in a question mark.
+    pub question: String,
+    /// A short tag shown above it ("Database", "Scope").
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    /// Several options may be picked.
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// What [`Asker::ask`] puts to the person: questions, and (`exit_plan`, #303) the plan they're about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskRequest {
+    pub questions: Vec<Question>,
+    /// The plan in Markdown, shown with the question (`exit_plan`); None for `ask_user`.
+    pub plan: Option<String>,
+}
+
+/// The person's answer to an [`AskRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskAnswer {
+    /// One entry per question, in order: the labels picked and/or the text typed in "Other". The person's own words.
+    Answered(Vec<Vec<String>>),
+    /// Nobody can answer here (`marv -p` without `--answers`, or a question its file doesn't answer): why, for the model.
+    Unavailable(String),
+    /// The person dismissed it (Esc), or the turn was stopped: the run stops, as after a "no", so they can say what they
+    /// want instead.
+    Dismissed,
+}
+
+/// Puts questions to the person (#305): the TUI's picker, or `marv -p --answers`. Only the main agent's context has
+/// one, and only in a turn the person started (the session leaves it out of a woken or radio turn's): a subagent or
+/// another agent's message never reaches the person this way.
+#[async_trait]
+pub trait Asker: Send + Sync {
+    async fn ask(&self, request: AskRequest) -> AskAnswer;
+    /// #328: asks the person for a secret's value (`secret_request`): the TUI's masked input, or a command they type
+    /// that prints it. Default: nobody can give one here (`marv -p`, an SDK client).
+    async fn secret(&self, _request: SecretAsk) -> SecretAnswer {
+        SecretAnswer::Unavailable(crate::ask_user::NO_ONE_TO_ASK.into())
+    }
+}
+
+/// What [`Asker::secret`] puts to the person (#328). `purpose` is the model's words: shown through `printable()`, and
+/// as the model's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretAsk {
+    pub name: String,
+    pub purpose: String,
+}
+
+/// A secret's value in transit from the person to the session's store. `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(pub String);
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretValue(…)")
+    }
+}
+
+/// The person's answer to a [`SecretAsk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAnswer {
+    /// Typed or pasted into the masked input.
+    Value(SecretValue),
+    /// A command the person typed (and so chose) that prints it: run once on the host, its first line kept.
+    Command(String),
+    /// Nobody can answer here: why, for the model.
+    Unavailable(String),
+    /// Esc, or the turn was stopped: declined, and the run stops.
+    Dismissed,
+}
+
+/// How much a notification matters (#324): `needs_you` is a question or approval waiting, `done` a finished task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyLevel {
+    Info,
+    Done,
+    NeedsYou,
+}
+
+impl NotifyLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Done => "done",
+            Self::NeedsYou => "needs_you",
+        }
+    }
+}
+
+/// Where the `notify` tool sends (#324): the session's notifier and the user's configured sinks. Only the main
+/// agent's context has one, and only when the user's own config names a sink.
+pub trait NotifyHost: Send + Sync {
+    /// The user configured a sink that leaves the machine (a webhook, ntfy).
+    fn has_remote(&self) -> bool;
+    /// Sends a model-written notification. `remote`: it may reach the sinks that leave the machine (false in a
+    /// tainted conversation). `Ok`: what happened, in Marv's words, for the model; `Err`: why nothing was sent (the
+    /// rate limit).
+    fn notify(&self, title: &str, body: &str, level: NotifyLevel, remote: bool) -> Result<String, String>;
+}
+
+/// Where `wake_me` keeps the wake-ups it sets (#327): the session's, kept with its id in Marv's own folder. Only the
+/// main agent's context has one, and only where the conversation is saved (a wake-up resumes it).
+pub trait WakeHost: Send + Sync {
+    /// Sets a wake-up `at_ms` (milliseconds since the epoch) with the model's `note`. The host enforces the limits
+    /// (how many wait, how soon, how far ahead). `Ok`: what was set, in Marv's words, for the model; `Err`: why not.
+    fn set(&self, at_ms: u64, note: &str) -> Result<String, String>;
 }
 
 /// Everything a tool call may use. Cheap to clone (paths and `Arc`s); `run_tool` clones it per call to set
@@ -438,6 +587,10 @@ pub struct ToolContext {
     pub agent_host: Option<Arc<dyn AgentHost>>,
     /// Where the plan tool keeps its list (#15). Only the main agent has one, so subagents have no plan.
     pub plan: Option<Arc<dyn PlanHost>>,
+    /// Who `ask_user` asks (#305): the main agent's, in a turn the person started. None: there's no one to ask.
+    pub asker: Option<Arc<dyn Asker>>,
+    /// Plan mode (#303): set by the session for the main agent while the session is in plan mode, for `exit_plan`.
+    pub plan_mode: Option<Arc<dyn crate::exit_plan::PlanModeHost>>,
     /// Pins where git looks for this agent's file listing (a worktree subagent).
     pub git_env: Vec<(String, String)>,
     pub before_change: Option<Arc<dyn BeforeChange>>,
@@ -449,6 +602,8 @@ pub struct ToolContext {
     pub doors: Doors,
     /// The session's background processes (Marv #51), for the process tool. Only the main agent has them.
     pub processes: Option<Arc<dyn ProcessHost>>,
+    /// The session's Python interpreter (#321), for the python tool. Only the main agent has it.
+    pub python: Option<Arc<crate::python::kernel::PythonKernel>>,
     /// The running processes' forwarded ports: a sandboxed bash command (without network) gets a relay to each, so
     /// its `curl localhost:<port>` reaches the session's own servers. Subagents get this too (but not `processes`).
     pub forwards: Option<Arc<dyn ProcessForwards>>,
@@ -500,9 +655,57 @@ pub struct ToolContext {
     /// `marv -p --dangerously-run-unsandboxed` (a disposable container): the file tools may read and write outside the
     /// project too, as its commands can. Inside the project every rule holds as ever. False everywhere else.
     pub files_anywhere: bool,
+    /// The session's added folders (#307, `--add-dir`, `/add-dir`), canonical: second roots the file tools read and
+    /// change like the project, every path in one checked after realpath against that folder
+    /// (`files::resolve_in_project`). The session sets them each turn (the sandbox's `added` too); empty: none.
+    pub added: Vec<PathBuf>,
     /// Marv's own configured secrets (the provider keys, MCP servers' tokens): `run_tool` takes them out of every result
     /// (docs/SECURITY.md). The session fills it; empty: nothing is redacted.
     pub secrets: Arc<marv_core::Secrets>,
+    /// The person's secrets (#328, [`crate::secrets`]): the session's, shared with its subagents. `run_tool` takes
+    /// their values out of every result like [`Self::secrets`]; only the main agent's bash and process commands that
+    /// name one get it. Default: none.
+    pub user_secrets: Arc<crate::secrets::SecretStore>,
+    /// Where `web_search` sends a query (#302): the user's search settings and keys, from their config and
+    /// environment. Default: none configured (DuckDuckGo's page).
+    pub web_search: Arc<crate::web::search::SearchSettings>,
+    /// The user's own database connections (#329, `"databases"` in their config) for the `db` tool; the project's
+    /// `.marv/db.json` is read per call. Default: none.
+    pub databases: Arc<crate::db::config::Databases>,
+    /// The session's notifier (#324), for the `notify` tool: the main agent's, where the user configured a sink.
+    pub notify: Option<Arc<dyn NotifyHost>>,
+    /// The session's wake-ups (#327), for `wake_me`: the main agent's, where the conversation is saved.
+    pub wake: Option<Arc<dyn WakeHost>>,
+    /// What the user's `preToolUse` hooks said about this call (#304), set by the session's runner per call. It can
+    /// lower an ordinary ask to a run, the way the user's own `"approve"` config does, or make a call ask; never more
+    /// (see [`HookPermission`]). A hook's "deny" never reaches here: the runner answers the call itself.
+    pub hook_permission: HookPermission,
+    /// #320: the session's browser, for the `browser` tool. The main agent's only (None in a subagent's context).
+    pub browser: Option<Arc<crate::browser::BrowserSlot>>,
+    /// The `test` tool's last run (#325): its failures, for `failed: true`. The session keeps one across its turns and
+    /// a new conversation forgets it; a subagent gets its own.
+    pub test_runs: Arc<crate::test_runner::TestRuns>,
+    /// The session's language servers (#187, #322), for the `code` tool and the diagnostics after an edit: the main
+    /// agent's only. None: no code navigation, and edits aren't checked by a server.
+    pub lsp: Option<Arc<crate::lsp::Lsp>>,
+    /// The languages whose edits the language servers check (#187: the session's `diagnostics` setting, with the
+    /// sandbox on). Empty: none.
+    pub lsp_check: Vec<crate::lsp::Language>,
+}
+
+/// A `preToolUse` hook's answer about a call that may run (#304). The hooks run outside the sandbox from the user's
+/// own config, so they speak for the user, but only as far as the user's config does:
+/// - `Allow` answers an ordinary ask with yes, like a pre-approved scope (`"approve"`): never a call that asks every
+///   time (`once`: a host command, a sandbox-off command, an unattended turn), never one with `must_ask` (tainted
+///   egress, a protected path, a tainted memory write), never a file change in the home folder.
+/// - `Ask` makes the call ask a person this time, even one that would run unasked (yolo, `approveSandboxed`, a read),
+///   and no remembered "always" answers it. With no one to ask it's refused, as any ask is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HookPermission {
+    #[default]
+    None,
+    Allow,
+    Ask,
 }
 
 /// Which tools a chat's role allows, by name ([`ToolContext::tool_allow`]).
@@ -551,12 +754,15 @@ impl ToolContext {
             read_only: Vec::new(),
             agent_host: None,
             plan: None,
+            asker: None,
+            plan_mode: None,
             git_env: Vec::new(),
             before_change: None,
             checkpoint: None,
             taint: Arc::new(TaintState::new()),
             doors: Doors::default(),
             processes: None,
+            python: None,
             forwards: None,
             formatter: None,
             network_failures: Arc::default(),
@@ -573,7 +779,18 @@ impl ToolContext {
             role_note: None,
             deadline: None,
             files_anywhere: false,
+            added: Vec::new(),
             secrets: Arc::default(),
+            user_secrets: Arc::default(),
+            web_search: Arc::default(),
+            databases: Arc::default(),
+            notify: None,
+            wake: None,
+            hook_permission: HookPermission::None,
+            browser: None,
+            test_runs: Arc::default(),
+            lsp: None,
+            lsp_check: Vec::new(),
         }
     }
 
@@ -623,6 +840,13 @@ pub struct ToolOutput {
     pub invalid: Option<String>,
     /// marv-rs: images for the model (`read_file` on a screenshot), shown after the step's results.
     pub images: Vec<marv_core::image::Image>,
+    /// The turn ends after this step (#327: `wake_me` set a wake-up, so there's nothing to do until it fires): no
+    /// further request is made, the step's other calls still finish.
+    pub ends_turn: bool,
+    /// Figures the python tool saved (#321), and the browser's screenshots (#320), as host paths. The session makes
+    /// images of them for a model that reads images, and only for those two tools' results; never sent as text (the
+    /// output names them).
+    pub figures: Vec<PathBuf>,
 }
 
 impl ToolOutput {
@@ -640,6 +864,8 @@ impl ToolOutput {
             door: None,
             invalid: None,
             images: Vec::new(),
+            ends_turn: false,
+            figures: Vec::new(),
         }
     }
 
@@ -693,6 +919,11 @@ pub trait Tool: Send + Sync + 'static {
     fn checkpoint(&self) -> bool {
         matches!(self.kind(), ToolKind::Write | ToolKind::Execute)
     }
+    /// `checkpoint` for one call (marv-rs #326: `codemod`'s search changes nothing, its rewrite does). Default:
+    /// `checkpoint`.
+    fn checkpoint_in(&self, _input: &Self::Input, _ctx: &ToolContext) -> bool {
+        self.checkpoint()
+    }
     /// Checks serde can't express (zod's `.min()`, `.max()`, `.int()` ranges). The message follows "Invalid input for <tool>:".
     fn check(&self, _input: &Self::Input) -> Result<(), String> {
         Ok(())
@@ -702,6 +933,11 @@ pub trait Tool: Send + Sync + 'static {
     /// Overrides `kind` for one call: whether it needs approval.
     fn needs_approval(&self, _input: &Self::Input) -> Option<bool> {
         None
+    }
+    /// `needs_approval` for a call in `ctx` (web_search runs unasked only in a turn the person started). Default:
+    /// `needs_approval`.
+    fn needs_approval_in(&self, input: &Self::Input, _ctx: &ToolContext) -> Option<bool> {
+        self.needs_approval(input)
     }
     /// Whether this call can reach the network (worktree approvals still ask; tainted sessions always ask).
     fn uses_network(&self, _input: &Self::Input) -> bool {
@@ -783,6 +1019,13 @@ pub trait Tool: Send + Sync + 'static {
     fn persists(&self, _input: &Self::Input, _ctx: &ToolContext) -> bool {
         false
     }
+    /// #328: the person's secrets this call gives a command (bash and process: the `$MARV_SECRET_<NAME>` its text
+    /// names). Such a call can carry a secret anywhere, so it's asked every time: no yolo, no "always", no
+    /// `approveSandboxed`, and egress rules apply as for the network (`floor::approval_floor`, `run_tool`).
+    /// Default: none.
+    fn secrets_used(&self, _input: &Self::Input, _ctx: &ToolContext) -> Vec<String> {
+        Vec::new()
+    }
     /// marv-rs (#77): this call's approval, asked by the tool itself in one prompt that holds the registry's
     /// `preview` and more (a mesh call's new wire, which only a person grants). `None` (the default): the registry
     /// asks as usual. A tool that answers here must ask a person, yes or no (`once` and `must_ask`, never yolo or a
@@ -815,10 +1058,11 @@ pub trait DynTool: Send + Sync {
     fn provenance_in(&self, input: In<'_>, ctx: &ToolContext) -> Provenance;
     fn parallel(&self) -> bool;
     fn checkpoint(&self) -> bool;
+    fn checkpoint_in(&self, input: In<'_>, ctx: &ToolContext) -> bool;
     /// Deserialize and check; the error is the text after "Invalid input for <tool>:".
     fn parse(&self, raw: Value) -> Result<ParsedInput, String>;
     fn label(&self, input: In<'_>) -> String;
-    fn needs_approval(&self, input: In<'_>) -> Option<bool>;
+    fn needs_approval(&self, input: In<'_>, ctx: &ToolContext) -> Option<bool>;
     fn uses_network(&self, input: In<'_>, ctx: &ToolContext) -> bool;
     async fn preview(&self, input: In<'_>, ctx: &ToolContext) -> Result<Preview, ToolError>;
     fn scope(&self, input: In<'_>, ctx: &ToolContext) -> Option<Scope>;
@@ -833,6 +1077,7 @@ pub trait DynTool: Send + Sync {
     fn once(&self, input: In<'_>, ctx: &ToolContext) -> bool;
     fn own_marvs_only(&self, input: In<'_>, ctx: &ToolContext) -> bool;
     fn persists(&self, input: In<'_>, ctx: &ToolContext) -> bool;
+    fn secrets_used(&self, input: In<'_>, ctx: &ToolContext) -> Vec<String>;
     async fn approve_itself(&self, input: In<'_>, ctx: &ToolContext, preview: &Preview) -> Option<Result<Decision, ToolError>>;
     async fn run(&self, input: In<'_>, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
@@ -868,6 +1113,9 @@ impl<T: Tool> DynTool for T {
     fn checkpoint(&self) -> bool {
         Tool::checkpoint(self)
     }
+    fn checkpoint_in(&self, input: In<'_>, ctx: &ToolContext) -> bool {
+        Tool::checkpoint_in(self, typed::<T>(input), ctx)
+    }
     fn parse(&self, raw: Value) -> Result<ParsedInput, String> {
         let input: T::Input = serde_json::from_value(raw).map_err(|e| e.to_string())?;
         Tool::check(self, &input)?;
@@ -876,8 +1124,8 @@ impl<T: Tool> DynTool for T {
     fn label(&self, input: In<'_>) -> String {
         Tool::label(self, typed::<T>(input))
     }
-    fn needs_approval(&self, input: In<'_>) -> Option<bool> {
-        Tool::needs_approval(self, typed::<T>(input))
+    fn needs_approval(&self, input: In<'_>, ctx: &ToolContext) -> Option<bool> {
+        Tool::needs_approval_in(self, typed::<T>(input), ctx)
     }
     fn uses_network(&self, input: In<'_>, ctx: &ToolContext) -> bool {
         Tool::uses_network_in(self, typed::<T>(input), ctx)
@@ -920,6 +1168,9 @@ impl<T: Tool> DynTool for T {
     }
     fn persists(&self, input: In<'_>, ctx: &ToolContext) -> bool {
         Tool::persists(self, typed::<T>(input), ctx)
+    }
+    fn secrets_used(&self, input: In<'_>, ctx: &ToolContext) -> Vec<String> {
+        Tool::secrets_used(self, typed::<T>(input), ctx)
     }
     async fn approve_itself(&self, input: In<'_>, ctx: &ToolContext, preview: &Preview) -> Option<Result<Decision, ToolError>> {
         Tool::approve_itself(self, typed::<T>(input), ctx, preview).await

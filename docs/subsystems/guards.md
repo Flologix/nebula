@@ -280,6 +280,9 @@ Each guard's doc comment says how it was proven: the guard was reverted, and the
 | Hidden web text: off-screen and zero-size styles | `web.rs::text_hidden_off_screen_or_in_a_zero_size_box_is_dropped` | Proven (#5) |
 | Hidden web text: zero-width and tag characters | `web.rs::invisible_characters_never_reach_the_model` | Proven (#5) |
 | Hidden web text: HTML comments in raw Markdown | `web.rs::html_comments_in_raw_markdown_are_dropped` | Proven (#5) |
+| web_search: tainted, every search asks a person (`must_ask`, even in yolo); a no sends nothing | `web.rs::a_tainted_search_asks_a_person_every_time_and_a_no_sends_nothing` | Proven (#302) |
+| web_search: unasked only in an untainted turn the person started; its results taint | `web.rs::a_search_runs_unasked_only_in_an_untainted_turn_the_person_started` | Proven (#302) |
+| web_search: a search key never comes back in a result | `web.rs::a_search_key_never_comes_back_in_a_result` | Proven (#302) |
 | File changes: an edit after another session's write is refused until the file is read again (two processes) | `stale_writes.rs::an_edit_after_another_sessions_write_is_refused_until_reread` | Proven |
 | File changes: an existing file the session never read can't be overwritten or edited; a new file can | `stale_writes.rs::an_existing_file_never_read_cant_be_overwritten` | Proven |
 | File changes: the check and the write are one step under a cross-process lock | `stale_writes.rs::the_check_and_write_are_atomic_across_processes` | Proven |
@@ -293,7 +296,12 @@ Each guard's doc comment says how it was proven: the guard was reverted, and the
 | Memory protection (P4): a peer's write set is cleaned on receipt: a path outside the folders it says it works in is dropped, and is no overlap | `memory_protection.rs::a_peers_write_set_is_cleaned_on_receipt` | Proven (`writes::received` keeping the set as sent: failed) |
 | Memory protection (P1): granted chats sharing a folder default to their own worktrees | `memory_protection.rs::granted_chats_sharing_a_folder_default_to_worktrees` | Proven (`worktree_by_default` returning false: failed) |
 | Images: any image taints | `images.rs::an_image_taints` | Proven |
-| Images: sources, quarantined reader, sandboxed decoding | `images.rs::*` | Ignored: needs vision |
+| Images: an attached image taints the session | `images.rs::an_attached_image_taints_the_session` | Proven (#175: the turn's `taint.mark(Image)` removed) |
+| Images: in describe mode the main model never gets the raw image; the reader has no tools | `images.rs::in_describe_mode_the_main_model_never_gets_the_raw_image` | Proven (#175: the describe route made raw) |
+| Images: only the person's; an MCP image is named, a tool's output never becomes an image part | `images.rs::images_come_only_from_the_user` | Not reverted by hand (#175) |
+| Images: checked before decoding (20 MB, 50 MP, the format by content), re-encoded without metadata | `images.rs::images_are_checked_decoded_with_limits_and_stripped_of_metadata` | Not reverted by hand (#175) |
+| Images: the python tool's figures become images only from that tool, only for a model that reads images, re-encoded | `python.rs::figures_become_images_only_from_python_and_only_for_a_model_that_reads_images` | Proven (#321: the `call.name == PYTHON` check dropped; figures sent whatever the route) |
+| Images: a figure is never read through a link | `python.rs::a_figure_is_never_read_through_a_link` | Proven (#321: `read_figure` made `read_file`) |
 | `docs/TOOLS.md` is generated from the tools' code and current | `tools.rs::tools_md_matches_the_code` | Proven (`Glob::kind` changed to `Write`) |
 | The built-in specs' bytes (names, order, descriptions, schemas) change only on purpose | `tools.rs::builtin_specs_match_the_golden` | Proven (a word added to `glob`'s description) |
 | A session's tool list keeps the specs' order | `tools.rs::every_tool_list_keeps_the_specs_order` | Holds by construction (`tool_specs_for` filters) |

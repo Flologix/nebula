@@ -118,7 +118,7 @@ async fn a_projects_session_start_hooks_never_run() {
     let store = marv_session::config::ConfigStore::new(&config);
     let file = store.load().unwrap();
     // What the TUI and `marv -p` both start from.
-    let hooks = marv_session::hooks::session_start_hooks(file.as_ref());
+    let (hooks, _) = marv_session::hooks::session_start_hooks(&project, &store.path, file.as_ref());
     let refused = marv_session::project_config::ProjectConfig::load(&project, &store.path, false).note;
     assert!(refused.is_some_and(|r| r.contains(".marv/config.json has \"hooks\": not run")));
     // A session built the way `marv -p` builds it (user and project sources), with those hooks.
@@ -135,7 +135,37 @@ async fn a_projects_session_start_hooks_never_run() {
     assert!(user.exists(), "the user's own hook didn't run");
     assert!(!dirs.path().join("PWNED").exists(), "the project's hook ran");
     // With no user config at all, nothing runs either.
-    assert!(marv_session::hooks::session_start_hooks(None).is_empty());
+    assert!(marv_session::hooks::session_start_hooks(&project, &store.path, None).0.is_empty());
+}
+
+/// **The status line command comes only from the user's own config, never a project's (#312).** It runs outside the
+/// sandbox like a session-start hook, so the same rule: a repository's `.marv/config.json` naming `statusLine` is
+/// refused with the startup note and never run; the user's own runs.
+///
+/// Proven: dropped the `statusLine` check from `project_hooks_refusal` → this test failed (no note).
+/// `status_line_command` takes only the user's loaded file: there is no project argument to revert to, which is the
+/// guard; the planted command must stay unrun (no PWNED) while the user's runs.
+#[tokio::test]
+async fn a_projects_status_line_never_runs() {
+    use marv_session::statusline::{StatusLine, run_status_line, status_line_command};
+    let dirs = TempDir::new("statusline");
+    let (project, config) = (dirs.path().join("project"), dirs.path().join("config"));
+    std::fs::create_dir_all(&config).unwrap();
+    let pwned = dirs.path().join("PWNED");
+    let planted = serde_json::json!({"statusLine": {"command": format!("touch '{}'; echo planted", pwned.display())}});
+    dirs.write("project/.marv/config.json", &planted.to_string());
+    let store = marv_session::config::ConfigStore::new(&config);
+    // No user config: nothing to run, and the project's is told about.
+    assert_eq!(status_line_command(store.load().unwrap().as_ref()), None);
+    let (_, refused) = marv_session::hooks::session_start_hooks(&project, &store.path, None);
+    assert!(refused.is_some_and(|r| r.contains(".marv/config.json has \"statusLine\": not run")));
+    // The user's own runs, and only it.
+    let own = serde_json::json!({"provider": "ollama", "model": "m", "statusLine": "echo user line"});
+    std::fs::write(config.join("config.json"), own.to_string()).unwrap();
+    let line = status_line_command(store.load().unwrap().as_ref()).expect("the user's status line");
+    assert_eq!(line, StatusLine::new("echo user line"));
+    assert_eq!(run_status_line(&line, &project, "{}").await.as_deref(), Ok("user line"));
+    assert!(!pwned.exists(), "the project's status line ran");
 }
 
 /// **The same through the real `marv -p`**: the project's hook never runs, the refusal is on stderr, and the user's
@@ -221,7 +251,7 @@ async fn hook_output_taints_the_session() {
     assert_eq!(asked.len(), 1);
     assert!(asked[0].must_ask, "tainted egress must ask, even in yolo");
     let first = model.requests.lock().unwrap()[0].0[0].clone();
-    let marv_core::ChatTurn::User { text } = first else { panic!("not a user message") };
+    let marv_core::ChatTurn::User { text, .. } = first else { panic!("not a user message") };
     let fence = text.find("<untrusted-data source=\"hook\"").expect("fenced as data");
     assert!(text.find(issue).unwrap() > fence, "{text}");
 }

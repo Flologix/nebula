@@ -28,6 +28,7 @@
 //! - Tool calls come whole (arguments as an object): stored as JSON text like every other
 //!   provider. Ollama numbers each step's calls from `call_0`: the agent loop de-duplicates ids.
 //! - Without its `done` line the reply is partial (a proxy closed the stream): retry.
+//! - #175: a user turn's images go in the message's `images` (bare base64, Ollama's format); absent without any.
 //! - A base URL with a trailing `/v1` (older configs) is accepted.
 //! - #57: Ollama has no reasoning round-trip to keep; #59: no `tool_choice` (the note alone).
 //! - #64 (marv-rs, not in Marv yet): a drop after text arrived, before any tool call, continues
@@ -170,7 +171,7 @@ pub enum WireMessage {
     },
     User {
         content: String,
-        /// marv-rs: the message's images, base64 (an [`ChatTurn::Images`] turn).
+        /// #175: the attached images, base64 without a data-URL prefix (marv-rs: an [`ChatTurn::Images`] turn's too).
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<String>,
     },
@@ -206,7 +207,12 @@ pub fn to_messages(history: &[ChatTurn], system: Option<&str>) -> Vec<WireMessag
         .map(|s| WireMessage::System { content: s.to_string() })
         .into_iter()
         .chain(history.iter().enumerate().map(|(i, turn)| match turn {
-            ChatTurn::User { text } => WireMessage::User { content: text.clone(), images: Vec::new() },
+            ChatTurn::User { text, images } => {
+                // An image whose file is gone is said so in the text: Ollama's `images` holds only pictures.
+                let missing: Vec<String> = images.iter().filter(|i| !i.present()).map(|i| i.missing_note()).collect();
+                let content = if missing.is_empty() { text.clone() } else { format!("{}\n\n{text}", missing.join("\n")) };
+                WireMessage::User { content, images: images.iter().filter(|i| i.present()).map(|i| i.data.to_string()).collect() }
+            }
             // marv-rs: a user message of their own; an image no longer carried is named only.
             ChatTurn::Images { images } if carried[i] => WireMessage::User {
                 content: marv_core::image::as_text(images),
@@ -369,6 +375,7 @@ impl LineAssembler {
                     prompt_tokens: line.prompt_eval_count.unwrap_or(0),
                     completion_tokens: line.eval_count.unwrap_or(0),
                     cached_tokens: None,
+                    cache_write_tokens: None,
                     cost: None,
                 },
                 // The done line carries usage and done_reason together (#90); the raw lines join them.
@@ -808,7 +815,7 @@ mod tests {
                 ProviderEvent::ThinkingDelta("hm".into()),
                 ProviderEvent::TextDelta("hi".into()),
                 ProviderEvent::Usage(
-                    Usage { prompt_tokens: 10, completion_tokens: 2, cached_tokens: None, cost: None },
+                    Usage { prompt_tokens: 10, completion_tokens: 2, cached_tokens: None, cost: None, cache_write_tokens: None },
                     ReplyEnd { finish_reason: Some("stop".into()), raw_response: None, quota: None, rate_limit: None }
                 ),
                 ProviderEvent::ToolCall(ToolCall { id: "call_0".into(), name: "glob".into(), arguments: r#"{"p":1}"#.into() }),

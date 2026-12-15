@@ -623,7 +623,7 @@ async fn finish(mut turn: Turn) -> Vec<SessionEvent> {
 }
 
 fn users(history: &[ChatTurn]) -> Vec<String> {
-    history.iter().filter_map(|t| if let ChatTurn::User { text } = t { Some(text.clone()) } else { None }).collect()
+    history.iter().filter_map(|t| if let ChatTurn::User { text, .. } = t { Some(text.clone()) } else { None }).collect()
 }
 
 fn tool_results(history: &[ChatTurn]) -> Vec<String> {
@@ -1946,6 +1946,7 @@ async fn open_requests_survive_compaction_and_resume() {
             text: format!(
                 "<radio-message from=\"alpha\" kind=\"request\" id=\"{id}\" by=\"user\">\nmigrate the db\n</radio-message>"
             ),
+            images: vec![],
         },
         ChatTurn::Assistant { text: "Migrating…".into(), tool_calls: vec![], reasoning: None },
     ];
@@ -1963,6 +1964,8 @@ async fn open_requests_survive_compaction_and_resume() {
     until("the report", 5, || reports_for(&alpha, &id).len() == 1).await;
     assert_eq!(reports_for(&alpha, &id)[0].text, "Migrated the db.");
     assert!(b.radio_requests().is_empty());
+    // The turn's delayed save lands before the store's folder goes, not after it (CI's temp-folder check).
+    b.close().await;
 }
 
 /// **A Marv leaving mid-request reports `failed`** (§7.3): beta leaves the radio while its turn works on alpha's

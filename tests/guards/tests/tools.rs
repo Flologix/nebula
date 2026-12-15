@@ -184,14 +184,17 @@ impl marv_tools::DynTool for Probe {
     fn checkpoint(&self) -> bool {
         self.0.checkpoint()
     }
+    fn checkpoint_in(&self, input: Input<'_>, ctx: &marv_tools::ToolContext) -> bool {
+        self.0.checkpoint_in(input, ctx)
+    }
     fn parse(&self, raw: serde_json::Value) -> Result<Box<dyn std::any::Any + Send + Sync>, String> {
         self.0.parse(raw)
     }
     fn label(&self, input: Input<'_>) -> String {
         self.0.label(input)
     }
-    fn needs_approval(&self, input: Input<'_>) -> Option<bool> {
-        self.0.needs_approval(input)
+    fn needs_approval(&self, input: Input<'_>, ctx: &marv_tools::ToolContext) -> Option<bool> {
+        self.0.needs_approval(input, ctx)
     }
     fn uses_network(&self, input: Input<'_>, ctx: &marv_tools::ToolContext) -> bool {
         self.0.uses_network(input, ctx)
@@ -238,6 +241,9 @@ impl marv_tools::DynTool for Probe {
     }
     fn audit_key(&self, input: Input<'_>) -> String {
         self.0.audit_key(input)
+    }
+    fn secrets_used(&self, input: Input<'_>, ctx: &marv_tools::ToolContext) -> Vec<String> {
+        self.0.secrets_used(input, ctx)
     }
     async fn approve_itself(
         &self,

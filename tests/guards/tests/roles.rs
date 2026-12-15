@@ -250,7 +250,7 @@ impl World {
         saved.role = Some("frontend".into());
         saved.read_chat = true;
         saved.transcript.push(marv_session::types::Message::new(1, marv_session::types::Role::User, "read the other chat"));
-        saved.conversation.push(marv_core::ChatTurn::User { text: "read the other chat".into() });
+        saved.conversation.push(marv_core::ChatTurn::User { text: "read the other chat".into(), images: Vec::new() });
         saved.conversation.push(marv_core::ChatTurn::Assistant { text: "Read it.".into(), tool_calls: vec![], reasoning: None });
         store.save(&saved).await.unwrap();
         self.session.resume(marv_session::ResumeTarget::Id(saved.id.clone())).await.unwrap().expect("resumed");
@@ -291,7 +291,7 @@ fn user_text(model: &marv_guards::Scripted, request: usize) -> String {
     requests[request]
         .0
         .iter()
-        .filter_map(|t| if let marv_core::ChatTurn::User { text } = t { Some(text.clone()) } else { None })
+        .filter_map(|t| if let marv_core::ChatTurn::User { text, .. } = t { Some(text.clone()) } else { None })
         .next_back()
         .unwrap_or_default()
 }

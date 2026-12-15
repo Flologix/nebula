@@ -762,7 +762,7 @@ mod tests {
         let call = ToolCall { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() };
         rec.event(&LoopEvent::ThinkingDelta("hmm".into()));
         rec.event(&LoopEvent::Usage(
-            Usage { prompt_tokens: 10, completion_tokens: 2, cached_tokens: None, cost: None },
+            Usage { prompt_tokens: 10, completion_tokens: 2, cached_tokens: None, cost: None, cache_write_tokens: None },
             marv_core::ReplyEnd { finish_reason: Some("stop".into()), raw_response: None, quota: None, rate_limit: None },
         ));
         rec.event(&LoopEvent::ToolStart { call: call.clone(), label: "a".into() });
@@ -822,7 +822,7 @@ mod tests {
         let retry = |continued, cause| LoopEvent::Retry { attempt: 1, max: 2, message: "m".into(), continued, cause };
         let usage = || {
             LoopEvent::Usage(
-                Usage { prompt_tokens: 1, completion_tokens: 1, cached_tokens: None, cost: None },
+                Usage { prompt_tokens: 1, completion_tokens: 1, cached_tokens: None, cost: None, cache_write_tokens: None },
                 marv_core::ReplyEnd::default(),
             )
         };
@@ -856,7 +856,7 @@ mod tests {
         let (mut rec, out) = recorder();
         let usage = || {
             LoopEvent::Usage(
-                Usage { prompt_tokens: 1, completion_tokens: 1, cached_tokens: None, cost: None },
+                Usage { prompt_tokens: 1, completion_tokens: 1, cached_tokens: None, cost: None, cache_write_tokens: None },
                 marv_core::ReplyEnd::default(),
             )
         };
