@@ -1030,12 +1030,8 @@ fn config_text(ctx: &CommandContext) -> String {
         format!(
             "Reasoning: {}{} (reasoningEffort in the config file)",
             c.reasoning_effort.map_or("the model's default", |e| e.as_str()),
-            // Fitted per model (`marv_provider::effort_for_model`): the highest level the model takes up to this.
-            if c.reasoning_effort.is_some_and(|e| e > marv_provider::ReasoningEffort::High) {
-                ", or the highest the model takes"
-            } else {
-                ""
-            }
+            // Fitted per model (`marv_provider::effort_for_model`): the nearest level the model takes.
+            if c.reasoning_effort.is_some() { ", or the nearest the model takes" } else { "" }
         ),
         format!("Sandbox:   {}", sandbox_status(c, ctx.sandbox_available, &[])),
         format!("Yolo:      {} (/yolo)", if c.yolo { "on" } else { "off" }),
@@ -1064,7 +1060,7 @@ pub fn compact_status(config: &Config) -> String {
             "at {} tokens or 85% of the window, whichever comes first (compactTokens in the config file)",
             crate::prompt::thousands(n as usize)
         ),
-        None => "at 85% of the window (compactTokens is off in the config file)".into(),
+        None => "at 85% of the window (compactTokens in the config file compacts sooner)".into(),
     }
 }
 
@@ -1901,9 +1897,9 @@ mod tests {
             assert_eq!(run_command("/radio", &CommandContext { config: &on, ..ctx.clone() }), CommandAction::RadioView);
             let CommandAction::Print { text, .. } = run_command("/config", ctx) else { panic!() };
             assert!(text.contains("Radio:     off (/radio)"), "{text}");
-            assert!(text.contains("Compact:   at 100,000 tokens or 85% of the window"), "{text}");
+            assert!(text.contains("Compact:   at 85% of the window"), "{text}");
             assert!(
-                text.contains("Reasoning: max, or the highest the model takes (reasoningEffort in the config file)"),
+                text.contains("Reasoning: medium, or the nearest the model takes (reasoningEffort in the config file)"),
                 "{text}"
             );
         });
@@ -1912,9 +1908,9 @@ mod tests {
     #[test]
     fn compact_status_says_the_size_or_that_its_off() {
         let config = crate::config::resolve_config(None, &crate::config::Env::new());
-        assert!(compact_status(&config).starts_with("at 100,000 tokens or 85% of the window"));
-        let off = Config { compact_tokens: None, ..config };
-        assert_eq!(compact_status(&off), "at 85% of the window (compactTokens is off in the config file)");
+        assert_eq!(compact_status(&config), "at 85% of the window (compactTokens in the config file compacts sooner)");
+        let set = Config { compact_tokens: Some(150_000), ..config };
+        assert!(compact_status(&set).starts_with("at 150,000 tokens or 85% of the window"));
     }
 
     #[test]

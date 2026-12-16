@@ -1492,7 +1492,7 @@ pub(crate) mod tests {
         desktop.close().await;
         spec.sources = Vec::new();
         let server = open(&spec, Arc::new(WebApprover::new(out.clone())), out, None).await.unwrap();
-        assert_eq!(server.context_budget(), Some(marv_session::config::DEFAULT_COMPACT_TOKENS));
+        assert_eq!(server.context_budget(), marv_session::config::DEFAULT_COMPACT_TOKENS);
         server.close().await;
         let _ = std::fs::remove_dir_all(&base);
     }
