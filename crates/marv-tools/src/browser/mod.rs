@@ -237,7 +237,11 @@ impl BrowserSlot {
             None => match marv_sandbox::runtime_dir_for(&marv_sandbox::runtime_env(), Some(&ctx.root)) {
                 Some(dir) => dir,
                 None => {
+                    #[cfg(unix)]
                     let dir = std::env::temp_dir().join(format!("marv-{}", nix::unistd::geteuid()));
+                    // Windows' temp folder is the user's own already.
+                    #[cfg(not(unix))]
+                    let dir = std::env::temp_dir().join("marv");
                     marv_sandbox::private_folder(&dir)
                         .map_err(|e| ToolError::new(format!("Couldn't make {}: {e}", dir.display())))?;
                     dir
@@ -278,17 +282,12 @@ pub fn screenshots_dir(running: &Running) -> PathBuf {
 }
 
 fn save_screenshot(running: &Running, n: u32, png: &[u8]) -> std::io::Result<PathBuf> {
+    use marv_fs::mode::{CreateMode, NoFollow};
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = screenshots_dir(running);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(&dir)?;
     let file = dir.join(format!("{}-{n}.png", std::process::id()));
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-        .open(&file)?;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).create_mode(0o600).no_follow().open(&file)?;
     out.write_all(png)?;
     Ok(file)
 }

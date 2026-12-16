@@ -141,7 +141,10 @@ impl Running {
                 sandbox.backend().kill(pid);
             } else {
                 // Its own process group: everything it started goes too.
+                #[cfg(unix)]
                 let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL);
+                #[cfg(not(unix))]
+                marv_sandbox::kill_group(pid);
             }
         }
         let _ = self.child.start_kill();
@@ -440,7 +443,10 @@ impl Drop for PythonKernel {
             if running.sandboxed {
                 sandbox.backend().kill(pid);
             } else {
+                #[cfg(unix)]
                 let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGKILL);
+                #[cfg(not(unix))]
+                marv_sandbox::kill_group(pid);
             }
         }
     }
@@ -484,10 +490,9 @@ pub fn valid_figure_name(name: &str) -> bool {
 
 /// The end of what a crashed run printed: read without following a link (the sandbox can write the folder).
 fn crash_tail(path: &Path) -> String {
+    use marv_fs::mode::NoFollow;
     use std::io::{Read, Seek, SeekFrom};
-    use std::os::unix::fs::OpenOptionsExt;
-    let Ok(mut file) = std::fs::OpenOptions::new().read(true).custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits()).open(path)
-    else {
+    let Ok(mut file) = std::fs::OpenOptions::new().read(true).no_follow().open(path) else {
         return String::new();
     };
     let Ok(meta) = file.metadata() else { return String::new() };
@@ -504,9 +509,9 @@ fn crash_tail(path: &Path) -> String {
 
 /// Makes the state folder (0700), never through a symlink.
 fn state_folder(dir: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
+    use marv_fs::mode::CreateMode;
     if std::fs::symlink_metadata(dir).is_err() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).ok()?;
+        std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(dir).ok()?;
     }
     let meta = std::fs::symlink_metadata(dir).ok()?;
     (meta.is_dir() && !meta.file_type().is_symlink()).then(|| dir.to_path_buf())
@@ -555,8 +560,10 @@ async fn spawn(
             .env("PATH", &sandbox.path)
             .env("HOME", &sandbox.home)
             .env("LANG", &sandbox.lang)
-            .current_dir(root)
-            .process_group(0);
+            .current_dir(root);
+        // Its own process group, for `kill` (Windows: the job's tree, `marv_sandbox::kill_group`).
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd
     };
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(
