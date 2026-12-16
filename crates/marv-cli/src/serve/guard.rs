@@ -90,11 +90,15 @@ pub fn token_path(config_dir: &Path) -> PathBuf {
 /// The server's token: the one in the file when it's well-formed and only its owner can read it, else a new one
 /// written there privately.
 pub async fn load_or_create_token(config_dir: &Path) -> std::io::Result<String> {
-    use std::os::unix::fs::PermissionsExt;
+    // Windows: Marv's config folder is the user's own (its ACL), and files have no mode bits to check.
+    #[cfg(unix)]
+    let owner_only = |meta: &std::fs::Metadata| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 == 0;
+    #[cfg(not(unix))]
+    let owner_only = |_: &std::fs::Metadata| true;
     let path = token_path(config_dir);
     if let Ok(meta) = std::fs::metadata(&path)
         && meta.is_file()
-        && meta.permissions().mode() & 0o077 == 0
+        && owner_only(&meta)
         && let Ok(text) = std::fs::read_to_string(&path)
     {
         let text = text.trim();

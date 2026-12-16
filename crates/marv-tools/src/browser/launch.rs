@@ -26,7 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use marv_sandbox::{Bind, CommandMounts, Prepared, Sandbox};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
+#[cfg(unix)]
+use tokio::io::AsyncWriteExt;
 
 use super::cdp::Cdp;
 use crate::relay::{RelayForward, RelaySpec, SOCKET_DIR, SOCKET_NAME};

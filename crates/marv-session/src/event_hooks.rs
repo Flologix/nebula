@@ -124,9 +124,9 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
+        use marv_fs::mode::CreateMode;
         let dir = std::env::temp_dir().join(format!("marv-hook-{}-{}", std::process::id(), marv_fs::random_hex()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        std::fs::DirBuilder::new().create_mode(0o700).create(&dir)?;
         Ok(Self(dir))
     }
 }

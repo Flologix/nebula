@@ -79,6 +79,8 @@ pub fn install(set: &SkillSet, skills: &Path, force: bool) -> std::io::Result<In
             std::fs::remove_file(&path)?;
         }
         std::fs::write(&path, contents)?;
+        // Windows has no executable bit: a script runs by its interpreter there.
+        #[cfg(unix)]
         if rel.ends_with(".py") {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
