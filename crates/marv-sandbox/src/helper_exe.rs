@@ -27,6 +27,11 @@ pub fn set_helper_exe(path: impl Into<PathBuf>) {
     let _ = HELPER.set(path.into());
 }
 
+/// The binary [`set_helper_exe`] named, if any (marv-tools falls back to its own copy of a replaced binary instead).
+pub fn helper_override() -> Option<PathBuf> {
+    HELPER.get().cloned()
+}
+
 /// The binary that answers the helper subcommands: [`set_helper_exe`]'s, else this one.
 pub fn helper_exe() -> Option<PathBuf> {
     HELPER.get().cloned().or_else(|| std::env::current_exe().ok())

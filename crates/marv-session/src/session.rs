@@ -735,7 +735,7 @@ impl SessionInit {
             diagnostics: Diagnostics::ON,
             check_cache: Some(crate::diagnostics::cache::default_root_from_env()),
             checks: true,
-            compact_tokens: Some(crate::config::DEFAULT_COMPACT_TOKENS),
+            compact_tokens: crate::config::DEFAULT_COMPACT_TOKENS,
             compaction: marv_agent::compact::Version::V1,
             compact_tail_tokens: None,
             answer_checkpoint: marv_agent::agent::DEFAULT_ANSWER_CHECKPOINT,
@@ -6743,7 +6743,7 @@ mod tests {
                 Some(Usage { prompt_tokens, completion_tokens: 0, cached_tokens: None, cost: None, cache_write_tokens: None });
             s.nearly_full()
         };
-        // The window (1000, so 850) comes first with the default 100k.
+        // The default: the window alone (1000, so 850).
         let default = session(|_| {}).unwrap();
         assert!(!used(&default, 849) && used(&default, 850));
         // A budget under the window comes first.
@@ -6752,11 +6752,11 @@ mod tests {
         // Off: only the window.
         let off = session(|i| i.compact_tokens = None).unwrap();
         assert!(!used(&off, 800) && used(&off, 850));
-        // A large window (400k, so 340k) and the default: 100k comes first.
+        // A large window (400k, so 340k) and the default (0.20.0): nothing before the window's 85%.
         let large = session(|i| i.provider = ProviderChoice::Option(ProviderOption::Custom(Arc::new(Window(Some(400_000))))));
-        assert!(!used(&large.unwrap(), 99_999));
+        assert!(!used(&large.unwrap(), 339_999));
         let large = session(|i| i.provider = ProviderChoice::Option(ProviderOption::Custom(Arc::new(Window(Some(400_000))))));
-        assert!(used(&large.unwrap(), 100_000));
+        assert!(used(&large.unwrap(), 340_000));
         // No known window: compactTokens alone; off, never.
         let unknown = |b| {
             session(|i| {
@@ -6775,7 +6775,8 @@ mod tests {
     fn the_persons_context_budget_replaces_compact_tokens_under_the_window() {
         let large = || session(|i| i.provider = ProviderChoice::Option(ProviderOption::Custom(Arc::new(Window(Some(400_000))))));
         let s = large().unwrap();
-        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None));
+        // The default since Marv 0.20.0 (no compactTokens): the window's 85%.
+        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(340_000), None));
         s.configure(Configure { context_budget: Some(Some(60_000)), ..Configure::default() }).unwrap();
         assert_eq!((s.context_budget(), s.context_budget_set()), (Some(60_000), Some(60_000)));
         s.state().last = Some(Usage {
@@ -6805,7 +6806,7 @@ mod tests {
         assert_eq!(s.context_budget_set(), Some(900_000));
         // Back to the default.
         s.configure(Configure { context_budget: Some(None), ..Configure::default() }).unwrap();
-        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None));
+        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(340_000), None));
         // A saved value too small (a hand edit) is never used.
         let mut saved = crate::sessions::new_session(std::path::Path::new("/p"), "x", "y", 1);
         saved.context_budget = Some(10);
@@ -7679,8 +7680,15 @@ mod turn_tests {
     #[tokio::test]
     async fn without_an_approver_it_stops_at_the_step_limit_and_max_steps_moves_it() {
         let dirs = Dirs::new();
-        let provider = Scripted::new(reads(30));
+        // The default (0.20.0): no limit, so all 30 steps run and the turn ends with the model's answer.
+        let mut script = reads(30);
+        script.push(say("done"));
+        let provider = Scripted::new(script);
         let events = collect(go(&scripted(&dirs, &provider, |_| {}), "loop")).await;
+        assert_eq!(provider.requests().len(), 31);
+        assert!(!has_done(&events, StopReason::MaxSteps));
+        let provider = Scripted::new(reads(30));
+        let events = collect(go(&scripted(&dirs, &provider, |i| i.max_steps = Some(25)), "loop")).await;
         // 25 steps, then the wrap-up request (#59).
         assert_eq!(provider.requests().len(), 26);
         assert!(has_done(&events, StopReason::MaxSteps));
@@ -11312,7 +11320,9 @@ mod turn_tests {
             marv_kernel::Card::default(),
             "a new conversation has no card's words, and has used no context"
         );
-        assert!(empty.context_budget > 0, "runtime-kernel §11.2: its budget, a number");
+        // Runtime-kernel §11.2: its budget, a number; 0 (no budget) here, since the scripted model names no window and
+        // compactTokens has no default since Marv 0.20.0.
+        assert_eq!(empty.context_budget, 0);
 
         collect(go(&session, "Set up the Rust\n API skeleton")).await;
         let first = mesh.card().expect("set at the turn's end");

@@ -36,14 +36,17 @@ pub type Env = BTreeMap<String, String>;
 pub const DEFAULT_MAX_STEPS: u32 = marv_agent::agent::DEFAULT_MAX_STEPS;
 /// 32k fits fully on a 12 GB GPU for 9-12B models and holds a fair amount of code.
 pub const DEFAULT_CONTEXT_LENGTH: u64 = 32_768;
-/// `reasoningEffort` when the file doesn't say: max, fitted per model to the highest level it takes
-/// (`marv_provider::effort_for_model`; `high` where its levels aren't known). 0.15.0: on Terminal-Bench 2.1, DeepSeek
-/// V4.1 Flash went from 49% with reasoning off to 76% at max, and Claude Code reasons at xhigh by default. Before, the
-/// default was medium (#143: on 10 SWE-bench Verified instances GLM-5.3-flash resolved the same 7 as at its own effort
-/// with 37% fewer output tokens), which DeepSeek V4.1 Flash doesn't even take.
-pub const DEFAULT_REASONING_EFFORT: Option<marv_provider::ReasoningEffort> = Some(marv_provider::ReasoningEffort::Max);
-/// `compactTokens` (#140): compact once the context passes this many tokens, even when the window is far larger.
-pub const DEFAULT_COMPACT_TOKENS: u64 = 100_000;
+/// `reasoningEffort` when the file doesn't say: medium (0.20.0), fitted per model to the nearest level it takes
+/// (`marv_provider::effort_for_model`: high on DeepSeek V4.1 Flash, which has no medium). It was max from 0.15.0 (on
+/// Terminal-Bench 2.1, DeepSeek V4.1 Flash went from 49% with reasoning off to 76% at max), but on everyday tasks max
+/// cost far more for the same result: three graded tasks on Claude Haiku 5.5 all passed at both levels, at medium in
+/// 40–159 s for about $0.01 each and at max in 249–577 s for $0.05–0.11, with twice the steps. Claude Code ran Haiku 5.5
+/// at medium in the same comparison. `reasoningEffort` or `/think` raises it.
+pub const DEFAULT_REASONING_EFFORT: Option<marv_provider::ReasoningEffort> = Some(marv_provider::ReasoningEffort::Medium);
+/// `compactTokens` (#140): compact once the context passes this many tokens, even when the window is far larger. Off
+/// by default since 0.20.0 (it was 100k): only the window rule (85%) applies, so a 1M-token model keeps its
+/// conversation whole instead of trading it for a summary at a tenth of its window.
+pub const DEFAULT_COMPACT_TOKENS: Option<u64> = None;
 /// The smallest `compactTokens`. After a compaction the context is the system prompt, tools and MCP list (7k–13k
 /// seen), the summary and the next tool outputs: a threshold close to that would compact again every step or two.
 pub const MIN_COMPACT_TOKENS: u64 = 40_000;
@@ -1270,7 +1273,8 @@ pub fn resolve_config(file: Option<&FileConfig>, env: &Env) -> Config {
         compact_tokens: match (eval_compact_tokens(env), file.and_then(|f| f.compact_tokens)) {
             (Some(n), _) => Some(n),
             (None, Some(0)) => None,
-            (None, n) => Some(n.unwrap_or(DEFAULT_COMPACT_TOKENS)),
+            (None, Some(n)) => Some(n),
+            (None, None) => DEFAULT_COMPACT_TOKENS,
         },
         compaction: file.and_then(|f| f.compaction).unwrap_or_default(),
         compact_tail_tokens: file.and_then(|f| f.compact_tail_tokens),
@@ -1899,7 +1903,7 @@ mod tests {
             (true, 32768, true, true, true, Diagnostics::ON, true)
         );
         assert!(c.checkpoints && c.suggestions);
-        assert_eq!((c.max_steps, c.mcp_tools), (25, McpToolsSetting::Auto));
+        assert_eq!((c.max_steps, c.mcp_tools), (0, McpToolsSetting::Auto));
     }
 
     /// `updateCheck`: on by default, `false` turns it off and is saved back as written; a non-bool is a problem.
@@ -2140,7 +2144,7 @@ mod tests {
 
     #[test]
     fn reasoning_effort_comes_from_the_file_and_reaches_the_provider_config() {
-        assert_eq!(resolve_config(None, &Env::new()).reasoning_effort, Some(marv_provider::ReasoningEffort::Max));
+        assert_eq!(resolve_config(None, &Env::new()).reasoning_effort, Some(marv_provider::ReasoningEffort::Medium));
         let file = FileConfig::from_value(&json!({"reasoningEffort": "high"})).unwrap();
         assert_eq!(file.to_value()["reasoningEffort"], json!("high"));
         let config = resolve_config(Some(&file), &Env::new());
@@ -2212,8 +2216,8 @@ mod tests {
     }
 
     #[test]
-    fn compact_tokens_defaults_to_100k_and_0_or_false_turns_it_off() {
-        assert_eq!(resolve_config(None, &Env::new()).compact_tokens, Some(DEFAULT_COMPACT_TOKENS));
+    fn compact_tokens_is_off_by_default_and_0_or_false_turns_it_off() {
+        assert_eq!(resolve_config(None, &Env::new()).compact_tokens, None);
         let file = |v: Value| FileConfig::from_value(&json!({ "compactTokens": v }));
         let set = file(json!(150_000)).unwrap();
         assert_eq!(set.compact_tokens, Some(150_000));

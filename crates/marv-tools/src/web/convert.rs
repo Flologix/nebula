@@ -45,7 +45,8 @@ impl Converter {
     /// The helper binary's `__html-convert` subcommand ([`marv_sandbox::helper_exe::helper_exe`]: this binary, or
     /// the plain `marv` the desktop's bundles ship).
     pub fn current() -> Result<Self, ToolError> {
-        let program = marv_sandbox::helper_exe::helper_exe()
+        let program = marv_sandbox::helper_exe::helper_override()
+            .or_else(crate::relay::own_exe)
             .ok_or_else(|| ToolError("Couldn't start the page converter: Marv's own binary wasn't found.".into()))?;
         Ok(Self { program, args: vec!["__html-convert".into()], env: Vec::new() })
     }

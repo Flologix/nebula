@@ -33,7 +33,7 @@ pub struct About {
 
 /// The limits the kernel holds every chat to. `wakes_per_minute` and `compact_tokens` are the session's (the host
 /// passes them: they live above this crate).
-pub fn limits(cap: usize, wakes_per_minute: usize, compact_tokens: u64) -> Vec<Limit> {
+pub fn limits(cap: usize, wakes_per_minute: usize, compact_tokens: Option<u64>) -> Vec<Limit> {
     let l = |what: &str, value: String| Limit { what: what.into(), value };
     vec![
         l("chats loaded at once (K)", cap.to_string()),
@@ -42,7 +42,8 @@ pub fn limits(cap: usize, wakes_per_minute: usize, compact_tokens: u64) -> Vec<L
         l("a grant's default spend cap a day", format!("${:.2}", crate::DEFAULT_DAILY_USD_MICROS as f64 / 1e6)),
         l("an unattended turn's deadline", format!("{} min", crate::TURN_DEADLINE_MS / 60_000)),
         l("timers a chat may set itself a day", crate::SELF_TIMERS_PER_DAY.to_string()),
-        l("context budget (compaction)", format!("{compact_tokens} tokens")),
+        // None since Marv 0.20.0: only the window rule (85% of the model's window) compacts.
+        l("context budget (compaction)", compact_tokens.map_or("the model's window".into(), |n| format!("{n} tokens"))),
     ]
 }
 
@@ -71,7 +72,7 @@ mod tests {
     fn about_lists_the_version_limits_and_stores() {
         let about = About {
             version: "0.8.0".into(),
-            limits: limits(8, 3, 100_000),
+            limits: limits(8, 3, Some(100_000)),
             stores: vec![Store { what: "rules".into(), path: "/home/u/.marv/mesh/policies.json".into() }],
             tool_abi: None,
         };
