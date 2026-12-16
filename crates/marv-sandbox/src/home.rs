@@ -296,6 +296,7 @@ pub fn credential_masks(file: &Path, mounts: &[PathBuf], fs: &dyn FsProbe) -> Ve
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_plain_home_file_is_visible_not_on_path_and_not_behind_a_symlink() {
         let dir = crate::paths::test_dir::TempDir::new("home-plain");

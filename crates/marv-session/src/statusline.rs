@@ -181,9 +181,10 @@ pub async fn run_status_line(config: &StatusLine, root: &Path, input: &str) -> R
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        // Its own group, so a timeout also ends what it started.
-        .process_group(0)
         .kill_on_drop(true);
+    // Its own group, so a timeout also ends what it started.
+    #[cfg(unix)]
+    cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("couldn't run: {e}"))?;
     let pid = child.id();
     let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {

@@ -26,7 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use marv_sandbox::{Bind, CommandMounts, Prepared, Sandbox};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
+#[cfg(unix)]
+use tokio::io::AsyncWriteExt;
 
 use super::cdp::Cdp;
 use crate::relay::{RelayForward, RelaySpec, SOCKET_DIR, SOCKET_NAME};
@@ -153,8 +155,8 @@ impl Drop for Running {
 }
 
 fn mkdir_private(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    use marv_fs::mode::CreateMode;
+    std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(dir)
 }
 
 /// Starts the browser and connects to it. The error says what went wrong in words the model can pass on.
@@ -257,6 +259,13 @@ pub async fn start(sandbox: &Sandbox, launch: Launch) -> Result<Running, String>
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    // Nebula on Windows: the browser's relay is a Unix socket, which Marv has only on Linux and macOS.
+    #[cfg(not(unix))]
+    let connected = async {
+        let _ = (&socket_dir, &path, port);
+        Err::<Cdp, String>("The browser tool isn't available on Windows yet.".into())
+    };
+    #[cfg(unix)]
     let connected = async {
         let mut stream = tokio::net::UnixStream::connect(socket_dir.join(SOCKET_NAME))
             .await

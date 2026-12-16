@@ -440,7 +440,6 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
 /// their target text, so one planted later changes it.
 pub fn tree_hash(dir: &Path) -> String {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     fn walk(root: &Path, current: &Path, hasher: &mut Sha256) {
         let Ok(entries) = std::fs::read_dir(current) else { return };
         let mut entries: Vec<_> = entries.flatten().collect();
@@ -456,7 +455,11 @@ pub fn tree_hash(dir: &Path) -> String {
                 hasher.update(format!("D\0{rel}\n"));
                 walk(root, &path, hasher);
             } else {
-                let exec = meta.permissions().mode() & 0o111 != 0;
+                #[cfg(unix)]
+                let exec = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+                // Windows has no executable bit.
+                #[cfg(not(unix))]
+                let exec = false;
                 let contents = std::fs::read(&path).unwrap_or_default();
                 hasher.update(format!("F\0{rel}\0{exec}\0{}\0", contents.len()));
                 hasher.update(&contents);

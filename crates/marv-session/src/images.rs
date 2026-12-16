@@ -91,13 +91,17 @@ pub const MAX_FIGURES: usize = 4;
 /// of the person's that the sandbox can't see.
 pub fn read_figure(path: &Path) -> Result<ImagePart, String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     let shown = path.display();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_NONBLOCK.bits())
-        .open(path)
-        .map_err(|e| format!("Can't read {shown}: {e}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::fcntl::OFlag::O_NOFOLLOW.bits() | nix::fcntl::OFlag::O_NONBLOCK.bits(),
+    );
+    #[cfg(not(unix))]
+    marv_fs::mode::NoFollow::no_follow(&mut options);
+    let file = options.open(path).map_err(|e| format!("Can't read {shown}: {e}"))?;
     let meta = file.metadata().map_err(|e| format!("Can't read {shown}: {e}"))?;
     if !meta.is_file() {
         return Err(format!("{shown} isn't a file."));
@@ -194,26 +198,21 @@ fn file_of(dir: &Path, image: &ImagePart) -> Option<PathBuf> {
 
 /// Writes the images not saved yet (0600 in a 0700 folder). Never through a symlink: the folder is made here.
 pub fn store(dir: &Path, images: &[ImagePart]) -> std::io::Result<()> {
+    use marv_fs::mode::{CreateMode, NoFollow};
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     for image in images.iter().filter(|i| i.present()) {
         let Some(file) = file_of(dir, image) else { continue };
         if std::fs::symlink_metadata(&file).is_ok() {
             continue;
         }
         if std::fs::symlink_metadata(dir).is_err() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(dir)?;
         }
         if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
             return Err(std::io::Error::other("the images folder is a symlink"));
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(image.data.as_bytes()).map_err(std::io::Error::other)?;
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
-            .open(&file)?;
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).create_mode(0o600).no_follow().open(&file)?;
         out.write_all(&bytes)?;
     }
     Ok(())
@@ -222,9 +221,10 @@ pub fn store(dir: &Path, images: &[ImagePart]) -> std::io::Result<()> {
 /// Copies the image files of one session's folder into another's (made 0700 if missing), each only if it isn't there
 /// yet. Only plain files named like Marv names them; never through a symlink.
 pub fn copy_dir(from: &Path, to: &Path) {
-    use std::os::unix::fs::DirBuilderExt;
+    use marv_fs::mode::CreateMode;
     let Ok(entries) = std::fs::read_dir(from) else { return };
-    if std::fs::symlink_metadata(to).is_err() && std::fs::DirBuilder::new().recursive(true).mode(0o700).create(to).is_err() {
+    if std::fs::symlink_metadata(to).is_err() && std::fs::DirBuilder::new().recursive(true).create_mode(0o700).create(to).is_err()
+    {
         return;
     }
     if std::fs::symlink_metadata(to).map_or(true, |m| !m.is_dir()) {

@@ -518,7 +518,6 @@ pub const PROJECT_CONFIG_CAP: u64 = 1024 * 1024;
 /// blocking and read up to [`PROJECT_CONFIG_CAP`]; anything else gets no note.
 pub fn project_hooks_refusal(root: &Path, user_config: &Path) -> Option<String> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     let real = marv_sandbox::resolve_within(root, ".marv/config.json").ok()?;
     if std::fs::canonicalize(user_config).is_ok_and(|own| own == real) {
         return None;
@@ -527,7 +526,12 @@ pub fn project_hooks_refusal(root: &Path, user_config: &Path) -> Option<String> 
         return None;
     }
     // Non-blocking, and checked again once open: the path could have changed in between.
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits()).open(&real).ok()?;
+    // (Windows: no FIFOs to block on.)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::fcntl::OFlag::O_NONBLOCK.bits());
+    let file = options.open(&real).ok()?;
     if !file.metadata().ok()?.file_type().is_file() {
         return None;
     }

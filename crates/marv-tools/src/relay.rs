@@ -107,6 +107,7 @@ pub fn relay_exe() -> Option<PathBuf> {
     EXE.get().cloned().or_else(marv_sandbox::helper_exe::helper_override).or_else(own_exe)
 }
 
+#[cfg(unix)]
 static RUNNING_COPY: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Marv's own binary, to run or mount. An upgrade that replaces it while a session runs (`npm install -g`) leaves

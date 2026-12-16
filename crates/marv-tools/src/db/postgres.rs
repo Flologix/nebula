@@ -44,6 +44,7 @@ pub fn describe(url: &str) -> String {
             let port = config.get_ports().get(i).or(config.get_ports().first()).map_or(String::new(), |p| format!(":{p}"));
             match host {
                 Host::Tcp(name) => format!("{name}{port}"),
+                #[cfg(unix)]
                 Host::Unix(dir) => format!("{}{port}", dir.display()),
             }
         })

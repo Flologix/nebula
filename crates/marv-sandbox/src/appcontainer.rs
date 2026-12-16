@@ -220,6 +220,8 @@ impl SandboxBackend for AppContainer {
                 argv,
                 env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
                 leftovers: vec![dir.clone()],
+                // The secrets go in its environment, as on macOS: bwrap's `--args 0` input is Linux's.
+                stdin: None,
             })
         })();
         if built.is_err() {
