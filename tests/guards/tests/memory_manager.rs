@@ -219,7 +219,7 @@ async fn a_cards_context_numbers_are_numbers_within_limits() {
     finish(s.send("set up the API", Default::default()).unwrap()).await;
     let own = s.card();
     assert_eq!((own.context_used, own.context_budget), (Some(12_345), 170_000));
-    assert_eq!(marv_mesh::card::context_text(&own).unwrap(), "context 12k of 100k tokens");
+    assert_eq!(marv_mesh::card::context_text(&own).unwrap(), "context 12k of 170k tokens");
     s.close().await;
 
     let peer = Card {
