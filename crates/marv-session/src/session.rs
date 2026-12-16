@@ -6775,7 +6775,8 @@ mod tests {
     fn the_persons_context_budget_replaces_compact_tokens_under_the_window() {
         let large = || session(|i| i.provider = ProviderChoice::Option(ProviderOption::Custom(Arc::new(Window(Some(400_000))))));
         let s = large().unwrap();
-        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None));
+        // The default since Marv 0.20.0 (no compactTokens): the window's 85%.
+        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(340_000), None));
         s.configure(Configure { context_budget: Some(Some(60_000)), ..Configure::default() }).unwrap();
         assert_eq!((s.context_budget(), s.context_budget_set()), (Some(60_000), Some(60_000)));
         s.state().last = Some(Usage {
@@ -6805,7 +6806,7 @@ mod tests {
         assert_eq!(s.context_budget_set(), Some(900_000));
         // Back to the default.
         s.configure(Configure { context_budget: Some(None), ..Configure::default() }).unwrap();
-        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None));
+        assert_eq!((s.context_budget(), s.context_budget_set()), (Some(340_000), None));
         // A saved value too small (a hand edit) is never used.
         let mut saved = crate::sessions::new_session(std::path::Path::new("/p"), "x", "y", 1);
         saved.context_budget = Some(10);
@@ -11319,7 +11320,9 @@ mod turn_tests {
             marv_kernel::Card::default(),
             "a new conversation has no card's words, and has used no context"
         );
-        assert!(empty.context_budget > 0, "runtime-kernel §11.2: its budget, a number");
+        // Runtime-kernel §11.2: its budget, a number; 0 (no budget) here, since the scripted model names no window and
+        // compactTokens has no default since Marv 0.20.0.
+        assert_eq!(empty.context_budget, 0);
 
         collect(go(&session, "Set up the Rust\n API skeleton")).await;
         let first = mesh.card().expect("set at the turn's end");

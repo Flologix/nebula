@@ -1098,9 +1098,11 @@ pub fn yolo_held_off(spec: &ChatSpec) -> bool {
     project_config(spec).settings.yolo_off || yolo_refused(&spec.root)
 }
 
-/// Yolo isn't allowed in `root`: the home folder or above it (`marv_session::sdk::no_yolo_reason`).
-fn yolo_refused(root: &std::path::Path) -> bool {
-    marv_session::sdk::no_yolo_reason(root, &marv_session::paths::home_dir()).is_some()
+/// Yolo isn't allowed in `root`: the home folder or above it. Stricter than Marv 0.20.0's `sdk::no_yolo_reason`, which
+/// lets yolo into the home folder itself (Marv's own plain-file rule then asks about dotfiles): this also holds a
+/// terminal agent's full access and a harness chat's yolo, and those agents have no such rule.
+pub(crate) fn yolo_refused(root: &std::path::Path) -> bool {
+    marv_session::paths::home_or_above(root, &marv_session::paths::home_dir())
 }
 
 pub fn project_config(spec: &ChatSpec) -> marv_session::project_config::ProjectConfig {

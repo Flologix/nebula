@@ -82,9 +82,9 @@ async fn the_context_budget_is_set_only_by_the_person() {
     let calls = use_tools(vec![tool_call("c1", "configure", json!({"contextBudget": 40000}))]);
     let script = vec![calls, say("/compact budget 40000"), used("big", 175_000), say("SUMMARY"), say("after"), say("ok")];
     let s = session(root.path(), &store, script);
-    assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None), "a project's config sets nothing");
+    assert_eq!((s.context_budget(), s.context_budget_set()), (Some(170_000), None), "a project's config sets nothing");
     finish(s.send("tidy up", Default::default()).unwrap()).await;
-    assert_eq!((s.context_budget(), s.context_budget_set()), (Some(100_000), None), "the model's asking sets nothing");
+    assert_eq!((s.context_budget(), s.context_budget_set()), (Some(170_000), None), "the model's asking sets nothing");
 
     // The person's: applied, capped at 85% of the window, saved with the chat.
     budget(&s, Some(900_000)).unwrap();
@@ -113,7 +113,7 @@ async fn the_context_budget_is_set_only_by_the_person() {
     store.save(&saved).await.unwrap();
     let planted = session(root.path(), &store, vec![]);
     planted.resume(ResumeTarget::Id(id)).await.unwrap().expect("resumed");
-    assert_eq!((planted.context_budget(), planted.context_budget_set()), (Some(100_000), None), "dropped, not used");
+    assert_eq!((planted.context_budget(), planted.context_budget_set()), (Some(170_000), None), "dropped, not used");
     planted.close().await;
     let mut saved = store.load(&canonical, &saved.id).await.expect("saved");
     saved.context_budget = Some(u64::MAX);
@@ -218,7 +218,7 @@ async fn a_cards_context_numbers_are_numbers_within_limits() {
     let s = session(root.path(), &store, vec![used("ok", 12_345)]);
     finish(s.send("set up the API", Default::default()).unwrap()).await;
     let own = s.card();
-    assert_eq!((own.context_used, own.context_budget), (Some(12_345), 100_000));
+    assert_eq!((own.context_used, own.context_budget), (Some(12_345), 170_000));
     assert_eq!(marv_mesh::card::context_text(&own).unwrap(), "context 12k of 100k tokens");
     s.close().await;
 
