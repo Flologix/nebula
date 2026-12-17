@@ -5,15 +5,28 @@
 //! "Team <name>"), the mesh's wake setting (global in `~/.marv/config.json`: "off" becomes "rules", and the person is
 //! told), each chat with its role and model (the coordinator first), worktrees when asked, and grants when the person
 //! ticked "keep working while I'm away". No chat made: the rules go again, so nothing is left half made.
-//! [`TeamHost`] is the desktop (tests use a fake).
+//! [`TeamHost`] is the product a team starts in: the desktop or the Hub (tests use a fake). Its `Chat` is that product's
+//! own chat record, passed through untouched.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Chat, ChatTeam};
-
 pub use marv_session::teams::{read_rule_label as read_label, rule_label, team_of_rule_label as team_of_label};
+
+/// The team a chat was started in (`marv_session::teams`), as its record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTeam {
+    pub name: String,
+    /// The members' roles as the team started, coordinator first.
+    #[serde(default)]
+    pub roster: Vec<String>,
+    /// The write paths typed for each member, in the roster's order (None: its role's own). Empty for a team started
+    /// before this was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<Option<Vec<String>>>,
+}
 
 /// One member as the dialog sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -62,20 +75,25 @@ pub struct Step {
     pub detail: String,
 }
 
-/// What a start did.
-#[derive(Debug, Clone, Default, Serialize)]
+/// What a start did. `C`: the product's chat record.
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Started {
+pub struct Started<C> {
     pub steps: Vec<Step>,
     /// The chats made, coordinator first.
-    pub chats: Vec<Chat>,
+    pub chats: Vec<C>,
     pub rules: Vec<u64>,
     /// Whether the team is up (a rule and at least one chat).
     pub ok: bool,
 }
 
 /// What a start needs from the desktop.
+// Each product calls a start on its own host type, so the futures' `Send` is known where it's awaited (the desktop's
+// Tauri command needs it): no bound to spell here.
+#[allow(async_fn_in_trait)]
 pub trait TeamHost {
+    /// The product's chat record.
+    type Chat;
     /// The roles a chat in `folder` may start as.
     fn roles(&self, folder: &Path) -> Vec<marv_session::roles::Role>;
     /// The teams already started in `folder` (a second with the same name is refused).
@@ -95,18 +113,18 @@ pub trait TeamHost {
     /// The model `small` means (the person's small model), if they set one.
     fn small_model(&self) -> Option<String>;
     /// Makes one chat (saved, not started).
-    fn create_chat(&self, folder: &Path, member: &NewMember) -> Result<Chat, String>;
+    fn create_chat(&self, folder: &Path, member: &NewMember) -> Result<Self::Chat, String>;
     /// Each chat in its own worktree: a note for the person.
-    async fn worktrees(&self, chats: &[Chat]) -> Result<Option<String>, String>;
+    async fn worktrees(&self, chats: &[Self::Chat]) -> Result<Option<String>, String>;
     /// A rule for each pair of the chats' worktrees, and each worktree with the folder ([`worktree_pairs`]), labelled for
     /// the team like its folder rule: a member in its worktree is a different folder from the one the team's rule
     /// covers, so without these its wires asked, and mail to it didn't wake it. The rules' ids; none when no chat has a
     /// worktree. All or none.
-    async fn cover_worktrees(&self, _folder: &Path, _name: &str, _read: bool, _chats: &[Chat]) -> Result<Vec<u64>, String> {
+    async fn cover_worktrees(&self, _folder: &Path, _name: &str, _read: bool, _chats: &[Self::Chat]) -> Result<Vec<u64>, String> {
         Ok(Vec::new())
     }
     /// "Keep working while I'm away": a grant for each chat.
-    async fn grant(&self, chats: &[Chat], worktrees: bool) -> Result<Option<String>, String>;
+    async fn grant(&self, chats: &[Self::Chat], worktrees: bool) -> Result<Option<String>, String>;
 }
 
 /// One chat a start makes.
@@ -184,7 +202,7 @@ pub fn member_model(model: Option<&str>, default: &str, small: Option<&str>) -> 
 }
 
 /// Starts `spec` in `folder` ([`TeamHost`]), in order; see the module doc.
-pub async fn start(host: &impl TeamHost, folder: &Path, spec: &TeamSpec) -> Result<Started, String> {
+pub async fn start<H: TeamHost>(host: &H, folder: &Path, spec: &TeamSpec) -> Result<Started<H::Chat>, String> {
     let roles = host.roles(folder);
     check(spec, &roles)?;
     if host.existing_teams(folder).contains(&spec.name) {
@@ -193,7 +211,7 @@ pub async fn start(host: &impl TeamHost, folder: &Path, spec: &TeamSpec) -> Resu
             spec.name
         ));
     }
-    let mut out = Started::default();
+    let mut out = Started { steps: Vec::new(), chats: Vec::new(), rules: Vec::new(), ok: false };
     let step = |what: &str, ok: bool, detail: String| Step { what: what.to_string(), ok, detail };
     // The teams here before this start (a snapshot taken before the new rules exist; only those with live rules).
     let before: Vec<(String, Vec<u64>)> = host.other_teams(folder).into_iter().filter(|(_, ids)| !ids.is_empty()).collect();
@@ -256,7 +274,7 @@ pub async fn start(host: &impl TeamHost, folder: &Path, spec: &TeamSpec) -> Resu
         let harness = m.harness.clone().filter(|h| !h.is_empty());
         let on = match &harness {
             // Every agent a chat can run (Codex too), not only the older harness list's.
-            Some(name) => marv_web::terminal_agents::find(name).map_or(name.as_str(), |a| a.title).to_string(),
+            Some(name) => crate::terminal_agents::find(name).map_or(name.as_str(), |a| a.title).to_string(),
             None => model.clone(),
         };
         let shown = match &writes {
@@ -587,6 +605,13 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// A chat the fake made: what the tests look at.
+    #[derive(Debug, Clone)]
+    struct TestChat {
+        title: String,
+        writes: Option<Vec<String>>,
+    }
+
     #[derive(Default)]
     struct Fake {
         calls: Mutex<Vec<String>>,
@@ -610,6 +635,8 @@ mod tests {
     }
 
     impl TeamHost for Fake {
+        type Chat = TestChat;
+
         fn roles(&self, _: &Path) -> Vec<marv_session::roles::Role> {
             marv_session::roles::builtin_roles()
         }
@@ -647,43 +674,20 @@ mod tests {
         fn small_model(&self) -> Option<String> {
             Some("cheap/one".into())
         }
-        fn create_chat(&self, _: &Path, m: &NewMember) -> Result<Chat, String> {
+        fn create_chat(&self, _: &Path, m: &NewMember) -> Result<TestChat, String> {
             let (title, role, team, model) = (m.title.as_str(), m.role.as_str(), &m.team, m.model.as_str());
             let writes = m.writes.as_ref().map(|w| format!(" writes={}", w.join(","))).unwrap_or_default();
             self.log(format!("chat {title} {role} {model} [{}]{writes}", team.roster.join(",")));
             if self.fail_chats.iter().any(|t| t == title) {
                 return Err("disk full".into());
             }
-            Ok(Chat {
-                id: format!("id-{title}"),
-                folder: "/p".into(),
-                title: title.into(),
-                session_id: None,
-                created: 0,
-                settings: None,
-                private: false,
-                worktree: None,
-                role: Some(role.into()),
-                team: Some(team.clone()),
-                writes: m.writes.clone(),
-                harness: None,
-                agent_model: None,
-                terminal_started: false,
-                permissions: None,
-                triage: false,
-                past_agents: Vec::new(),
-                delegated_by: None,
-                pinned: false,
-                archived: None,
-                summary: None,
-                done: None,
-            })
+            Ok(TestChat { title: title.into(), writes: m.writes.clone() })
         }
-        async fn worktrees(&self, chats: &[Chat]) -> Result<Option<String>, String> {
+        async fn worktrees(&self, chats: &[TestChat]) -> Result<Option<String>, String> {
             self.log(format!("worktrees {}", chats.len()));
             Ok(None)
         }
-        async fn grant(&self, chats: &[Chat], worktrees: bool) -> Result<Option<String>, String> {
+        async fn grant(&self, chats: &[TestChat], worktrees: bool) -> Result<Option<String>, String> {
             self.log(format!("grant {} worktrees={worktrees}", chats.len()));
             Ok(None)
         }

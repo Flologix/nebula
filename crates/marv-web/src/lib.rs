@@ -11,5 +11,7 @@ pub mod harness_budget;
 pub mod harness_mesh;
 pub mod harness_sandbox;
 pub mod host;
+pub mod mesh_rules;
 pub mod protocol;
+pub mod teams;
 pub mod terminal_agents;

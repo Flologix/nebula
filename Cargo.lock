@@ -3722,6 +3722,7 @@ dependencies = [
  "marv-fs",
  "marv-kernel",
  "marv-mcp",
+ "marv-mesh",
  "marv-provider",
  "marv-sandbox",
  "marv-session",

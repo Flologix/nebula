@@ -24,7 +24,7 @@ mod notify;
 mod output;
 mod plan;
 mod store;
-mod teams;
+use marv_web::teams;
 mod terminal_events;
 mod terminals;
 mod tree;
@@ -3422,11 +3422,6 @@ fn rule_store() -> Result<marv_kernel::PolicyStore, String> {
     marv_kernel::PolicyStore::new(&marv_dir(), &marv_session::paths::home_dir()).map_err(|e| e.to_string())
 }
 
-/// How long a rule lasts, as the Mesh panel offers it.
-const HOUR_MS: u64 = 60 * 60 * 1000;
-/// The backstop for "until Marv quits", should the app not get to revoke it (a crash).
-const APP_RULE_BACKSTOP_MS: u64 = 24 * HOUR_MS;
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuleView {
@@ -3544,50 +3539,23 @@ async fn make_rules_between(
     read: bool,
     labels: (String, String),
 ) -> Result<Vec<marv_kernel::PolicyId>, String> {
+    let now = now_ms();
+    let expires_at_ms = marv_web::mesh_rules::expires_at(lasts, now, "rule")?;
     let home = marv_session::paths::home_dir();
-    let scope = marv_kernel::FolderScope::new(from, &home).map_err(|e| e.to_string())?;
-    let to_scope = marv_kernel::FolderScope::new(to, &home).map_err(|e| e.to_string())?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    let expires_at_ms = match lasts {
-        "revoked" => None,
-        "hour" => Some(now + HOUR_MS),
-        "quit" => Some(now + APP_RULE_BACKSTOP_MS),
-        other => return Err(format!("\"{other}\" isn't how long a rule lasts")),
-    };
-    let rule = marv_kernel::NewRule {
-        from: marv_kernel::Subject::Folder(scope),
-        to: marv_kernel::Subject::Folder(to_scope),
-        mode: marv_kernel::Mode::Send,
-        mutual: true,
+    let ids = marv_web::mesh_rules::make_between(
+        &rule_store()?,
+        desktop.event_log(),
+        &home,
+        from,
+        to,
         expires_at_ms,
-        by: marv_kernel::RuleBy::Desktop,
-        created_at_ms: now,
-        label: labels.0,
-    };
-    let reads = read.then(|| marv_kernel::NewRule { mode: marv_kernel::Mode::Read, label: labels.1, ..rule.clone() });
-    let store = rule_store()?;
-    let mut made = Vec::new();
-    for rule in std::iter::once(rule).chain(reads) {
-        match store.add(rule).await {
-            Ok(added) => made.push(added),
-            Err(e) => {
-                // Both or neither: the send rule made a moment ago goes again (never logged, never used).
-                for (id, _) in made {
-                    let _ = store.revoke(id).await;
-                }
-                return Err(e.to_string());
-            }
-        }
-    }
-    let mut ids = Vec::new();
-    for (id, snapshot) in made {
-        if let Some(log) = desktop.event_log() {
-            marv_session::kernel_events::log_created(log, id, &snapshot);
-        }
-        if lasts == "quit" {
-            desktop.session_rules.lock().unwrap_or_else(|e| e.into_inner()).push(id);
-        }
-        ids.push(id);
+        read,
+        labels,
+        now,
+    )
+    .await?;
+    if lasts == "quit" {
+        desktop.session_rules.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().copied());
     }
     Ok(ids)
 }
@@ -3645,10 +3613,7 @@ async fn revoke_rule(desktop: State<'_, Desktop>, id: u64) -> Result<MeshRules, 
 
 /// Revokes rule `id` (logged, dropped from this run's list); the caller syncs the live chats.
 async fn revoke_one(desktop: &Desktop, id: u64) -> Result<(), String> {
-    rule_store()?.revoke(marv_kernel::PolicyId(id)).await.map_err(|e| e.to_string())?;
-    if let Some(log) = desktop.event_log() {
-        marv_session::kernel_events::log_revoked(log, marv_kernel::PolicyId(id));
-    }
+    marv_web::mesh_rules::revoke(&rule_store()?, desktop.event_log(), marv_kernel::PolicyId(id)).await?;
     desktop.session_rules.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.0 != id);
     Ok(())
 }
@@ -3783,6 +3748,8 @@ struct AppTeams<'a> {
 }
 
 impl teams::TeamHost for AppTeams<'_> {
+    type Chat = Chat;
+
     fn roles(&self, folder: &std::path::Path) -> Vec<marv_session::roles::Role> {
         marv_session::roles::available_roles(folder, &marv_session::paths::home_dir(), &marv_dir()).0
     }
@@ -3952,7 +3919,7 @@ async fn start_team(
     desktop: State<'_, Desktop>,
     folder: String,
     spec: teams::TeamSpec,
-) -> Result<teams::Started, String> {
+) -> Result<teams::Started<Chat>, String> {
     needs_account()?;
     // The whole team against the agent limit before any of it starts: never half a team.
     if let Some(why) = agent_limit::refusal(
@@ -4373,12 +4340,7 @@ async fn grant_chats_under(
     let grants = grants_of(desktop)?;
     let home = marv_session::paths::home_dir();
     let now = now_ms();
-    let expires_at_ms = match lasts {
-        "revoked" => None,
-        "hour" => Some(now + HOUR_MS),
-        "quit" => Some(now + APP_RULE_BACKSTOP_MS),
-        other => return Err(format!("\"{other}\" isn't how long a grant lasts")),
-    };
+    let expires_at_ms = marv_web::mesh_rules::expires_at(lasts, now, "grant")?;
     let scope = marv_kernel::FolderScope::new(folder, &home).map_err(|e| e.to_string())?;
     let store = grants.file.store().clone();
     // All or none: a grant that fails takes back the ones this click made (best effort; what can't be taken back is
