@@ -129,7 +129,7 @@ pub struct Chat {
     /// its session starts as it. None: no role (and files from before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// The team it was started in by the New team dialog (`crate::teams`): the sidebar groups it under the team, and
+    /// The team it was started in by the New team dialog (`marv_web::teams`): the sidebar groups it under the team, and
     /// its session gets the team's brief after its role. "End team" clears it. None: not in a team.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<ChatTeam>,
@@ -184,18 +184,7 @@ pub struct Chat {
 }
 
 /// The team a chat was started in (`marv_session::teams`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatTeam {
-    pub name: String,
-    /// The members' roles as the team started, coordinator first.
-    #[serde(default)]
-    pub roster: Vec<String>,
-    /// The write paths typed for each member, in the roster's order (None: its role's own). Empty for a team started
-    /// before this was kept.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub writes: Vec<Option<Vec<String>>>,
-}
+pub use marv_web::teams::ChatTeam;
 
 /// An agent a chat ran before it was switched to another: its conversation, to continue when it's switched back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
