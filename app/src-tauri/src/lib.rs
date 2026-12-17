@@ -17,6 +17,7 @@ mod dock;
 mod github;
 mod handoff;
 mod hang_report;
+pub mod host_tools;
 mod instance;
 pub mod login_env;
 mod marv_config;
