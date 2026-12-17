@@ -226,5 +226,8 @@ doesn't serve, or a tool in `ALL` isn't named here as built.
 | `set_update_check` | update checks on or off | person's: consent |
 | `usage_ping` | the daily check-in's answer | person's: telemetry consent |
 | `set_usage_ping` | the daily check-in on or off | person's: telemetry consent |
+| `cloud_sync_view` | the repositories that may sync to Nebula Cloud, and how the last look went | page: Settings › Account |
+| `set_cloud_sync_repo` | a repository's chats sync to Nebula Cloud, or stop | person's: consent to send conversations |
+| `set_cloud_sync_name` | this computer's name on Nebula Cloud | person's: part of the sync's consent |
 | `hang_reports` | the hang reports | page |
 | `open_hang_reports` | the hang reports' folder | page |

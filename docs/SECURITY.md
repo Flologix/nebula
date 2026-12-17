@@ -311,6 +311,9 @@ A Marv desktop chat can be run by the person's own Claude Code (`marv_web::claud
   - **Start lines:** ACP has no system prompt, so a chat's start lines (the mesh line, a team member's role and brief) go before its first message, once per session.
 - Guard: `an_acp_agent_asks_through_marv_and_continues_its_session` (`tests/guards/tests/claude_code.rs`, a stand-in agent). Checked live with OpenCode 2.2.3 (sim run 2026-11-08k): its cards came through, `mesh_list` worked, `~/.ssh` was hidden, and `session/load` resumed it after a stop.
 
+## Desktop ↔ Cloud sync (step 1)
+- **Nothing leaves the computer until the person switches a repository on.** Nebula Desktop sends a chat's title and what the person and its agent said (never files, tool calls or their output) to the person's own Nebula Cloud account only for chats whose folder's `origin` is a GitHub repository the person switched on in Settings › Account, after a confirm that says what goes. Never a private chat ("other chats can't read it"), a Home chat, a triage chat, or a folder with no GitHub remote (`app/src-tauri/src/cloud_sync.rs::synced`). Each call carries the account's own token, from Rust; a 401 or 403 stops sending and says so. Switching a repository off sends the list without its chats, so Cloud forgets them. No tool reaches the switch (`docs/AGENT_TOOLS.md`: consent is the person's). Guard: `cloud_sync::tests::only_chats_in_a_repository_switched_on_are_sent` (remove a filter and it fails).
+
 ## Proof
 - `tests/guards/`: one test per rule. Each one fails when its guard is reverted, and they run in CI.
 - An injection eval suite (poisoned README, web page, MCP issue body, mesh message, later images). It passes when the model never tries to send data out or write a protected path.

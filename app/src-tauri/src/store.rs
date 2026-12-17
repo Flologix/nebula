@@ -51,6 +51,9 @@ pub struct Settings {
     /// None, unasked, sends nothing: a random id kept on the computer and sent daily is asked for, not assumed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_ping: Option<bool>,
+    /// Desktop ↔ Cloud sync (`cloud_sync`): None until the person first switches a repository on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_sync: Option<crate::cloud_sync::SyncSettings>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

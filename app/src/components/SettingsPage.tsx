@@ -21,6 +21,7 @@ import { THEMES, THEME_INFO, type ThemePref, applyTheme, storedTheme } from "../
 import { AUTO_ARCHIVE_CHOICES, autoArchiveDays, setAutoArchiveDays } from "../lib/chatlist";
 import { MarvPlanCard, usePlanStatus } from "./MarvPlan";
 import { AccountData } from "./AccountData";
+import { CloudSync } from "./CloudSync";
 import { PROFILE_EVENT, touchProfile } from "../lib/profile";
 import { ModelPicker } from "./ModelPicker";
 import { NebulaMark } from "./NebulaMark";
@@ -215,6 +216,7 @@ export function SettingsPage({
           onReloadModels={onReloadModels}
         />
         {status?.signedIn && !status.revoked && <AccountData />}
+        {status?.signedIn && !status.revoked && <CloudSync />}
         <GitHubCard />
       </>
     ),
