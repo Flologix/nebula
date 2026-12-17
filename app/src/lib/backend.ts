@@ -715,6 +715,13 @@ export interface GithubRepo {
   pushedAt: string | null;
 }
 
+/** Settings › Account's "Nebula Cloud sync" (`cloud_sync_view`). */
+export interface CloudSyncView {
+  name: string;
+  repos: { repo: string; chats: number; on: boolean }[];
+  status: string | null;
+}
+
 export const desktop = {
   info: () => invoke<AppInfo>("app_info"),
   setRoot: (path: string) => invoke<AppInfo>("set_root", { path }),
@@ -862,6 +869,10 @@ export const desktop = {
   setUpdateCheck: (on: boolean) => invoke<void>("set_update_check", { on }),
   usagePing: () => invoke<boolean | null>("usage_ping"),
   setUsagePing: (on: boolean) => invoke<void>("set_usage_ping", { on }),
+  /** Desktop ↔ Cloud sync: this computer's name on Cloud, the GitHub repositories among the chats, the last look. */
+  cloudSync: () => invoke<CloudSyncView>("cloud_sync_view"),
+  setCloudSyncRepo: (repo: string, on: boolean) => invoke<CloudSyncView>("set_cloud_sync_repo", { repo, on }),
+  setCloudSyncName: (name: string) => invoke<CloudSyncView>("set_cloud_sync_name", { name }),
   /** Kernel #41: how many hang reports there are, and where. */
   hangReports: () => invoke<HangReports>("hang_reports"),
   /** Kernel #41: the reports' folder in the file manager. */

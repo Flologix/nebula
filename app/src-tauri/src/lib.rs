@@ -11,6 +11,7 @@ mod apps;
 mod background;
 mod chats;
 mod checkpoints;
+mod cloud_sync;
 mod delegates;
 pub mod dmabuf;
 mod dock;
@@ -5288,6 +5289,8 @@ pub fn run() {
                     tokio::time::sleep(RULES_LOOK).await;
                 }
             });
+            // Desktop ↔ Cloud sync: sends nothing until the person switches a repository on.
+            tauri::async_runtime::spawn(cloud_sync_loop(app.handle().clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -5457,6 +5460,9 @@ pub fn run() {
             set_update_check,
             usage_ping,
             set_usage_ping,
+            cloud_sync_view,
+            set_cloud_sync_repo,
+            set_cloud_sync_name,
             hang_reports,
             open_hang_reports,
         ])
@@ -5798,6 +5804,161 @@ fn usage_ping(desktop: State<'_, Desktop>) -> Option<bool> {
 #[tauri::command]
 fn set_usage_ping(desktop: State<'_, Desktop>, on: bool) -> Result<(), String> {
     desktop.store.modify_settings(|settings| settings.usage_ping = Some(on))
+}
+
+/// The desktop as Desktop ↔ Cloud sync's [`cloud_sync::Host`].
+struct SyncHost(AppHandle);
+
+impl cloud_sync::Host for SyncHost {
+    fn settings(&self) -> Option<cloud_sync::SyncSettings> {
+        self.0.state::<Desktop>().store.settings().cloud_sync
+    }
+
+    fn token(&self) -> Option<String> {
+        plan::read_plan(&marv_dir()).map(|p| p.token).filter(|t| !t.is_empty())
+    }
+
+    fn rows(&self) -> Vec<cloud_sync::Row> {
+        sync_rows(&self.0.state::<Desktop>())
+    }
+
+    fn conversation(&self, id: &str) -> Option<Vec<handoff::Said>> {
+        let chat = self.0.state::<Desktop>().chats().into_iter().find(|c| c.id == id)?;
+        let (dir, _) = work_root(&chat).ok()?;
+        let agent = marv_web::terminal_agents::for_chat(chat.harness.as_deref()).id;
+        handoff::conversation(agent, chat.session_id.as_deref(), &dir, &marv_session::paths::home_dir(), &marv_dir())
+    }
+}
+
+/// Every chat, for the sender and Settings (their repositories not looked up yet).
+fn sync_rows(desktop: &Desktop) -> Vec<cloud_sync::Row> {
+    let busy: std::collections::HashSet<String> = desktop.live.states().into_iter().filter(|s| s.busy).map(|s| s.id).collect();
+    let home = marv_session::paths::real_folder(&marv_session::paths::home_dir()).ok();
+    desktop
+        .chats()
+        .into_iter()
+        .map(|c| {
+            let folder = PathBuf::from(&c.folder);
+            let at_home = marv_session::paths::real_folder(&folder).ok() == home;
+            let agent = marv_web::terminal_agents::for_chat(c.harness.as_deref()).id;
+            let busy = busy.contains(&c.id);
+            cloud_sync::Row {
+                candidate: cloud_sync::Candidate {
+                    agent: (agent != marv_web::terminal_agents::MARV).then(|| agent.to_string()),
+                    title: c.title.clone(),
+                    created: c.created,
+                    // The chat's last activity as far as the desktop knows it: now while it works.
+                    last: if busy { now_ms() / 1000 } else { c.created },
+                    busy,
+                    private: c.private,
+                    not_a_project: at_home || c.triage,
+                    remote: None,
+                    subpath: String::new(),
+                    id: c.id,
+                },
+                folder,
+            }
+        })
+        .collect()
+}
+
+async fn cloud_sync_loop(app: AppHandle) {
+    let host = std::sync::Arc::new(SyncHost(app));
+    let mut run = cloud_sync::Run::default();
+    loop {
+        let wait = cloud_sync::once(host.clone(), &mut run, cloud_sync::BASE_URL, now_ms()).await;
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = cloud_sync::NUDGE.notified() => {}
+        }
+    }
+}
+
+/// Settings › Account's "Nebula Cloud sync": this computer's name there, the GitHub repositories among the chats
+/// (each switched on or off) and how the last look went.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudSyncView {
+    name: String,
+    repos: Vec<CloudSyncRepo>,
+    status: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudSyncRepo {
+    repo: String,
+    chats: usize,
+    on: bool,
+}
+
+async fn cloud_sync_view_now(desktop: &Desktop) -> CloudSyncView {
+    let settings = desktop.store.settings().cloud_sync.unwrap_or_default();
+    let rows = sync_rows(desktop);
+    let candidates = tauri::async_runtime::spawn_blocking(move || {
+        let mut found: HashMap<PathBuf, Option<(String, String)>> = HashMap::new();
+        rows.into_iter()
+            .filter(|r| !r.candidate.not_a_project)
+            .map(|r| {
+                let place = found.entry(r.folder.clone()).or_insert_with(|| cloud_sync::locate(&r.folder)).clone();
+                cloud_sync::Candidate { remote: place.map(|(remote, _)| remote), ..r.candidate }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let mut repos: Vec<CloudSyncRepo> = cloud_sync::repos_among(&candidates)
+        .into_iter()
+        .map(|(repo, chats)| CloudSyncRepo { on: settings.repos.contains(&repo), repo, chats })
+        .collect();
+    // A repository switched on whose chats are gone stays listed, so it can be switched off.
+    for repo in &settings.repos {
+        if !repos.iter().any(|r| &r.repo == repo) {
+            repos.push(CloudSyncRepo { repo: repo.clone(), chats: 0, on: true });
+        }
+    }
+    let name = if settings.name.is_empty() { plan::hostname() } else { settings.name };
+    let status = cloud_sync::STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    CloudSyncView { name, repos, status }
+}
+
+#[tauri::command]
+async fn cloud_sync_view(desktop: State<'_, Desktop>) -> Result<CloudSyncView, String> {
+    Ok(cloud_sync_view_now(&desktop).await)
+}
+
+/// The person switches repository `repo` (`github.com/owner/name`) on or off for Desktop ↔ Cloud sync. Off: its
+/// chats leave the list Cloud keeps, and Cloud forgets them with their conversations.
+#[tauri::command]
+async fn set_cloud_sync_repo(desktop: State<'_, Desktop>, repo: String, on: bool) -> Result<CloudSyncView, String> {
+    let repo = cloud_sync::github_repo(&format!("https://{repo}")).ok_or("That isn't a GitHub repository.")?;
+    desktop.store.modify_settings(|s| {
+        let sync = s.cloud_sync.get_or_insert_with(Default::default);
+        if sync.device.is_empty() {
+            sync.device = uuid::Uuid::new_v4().to_string();
+        }
+        if sync.name.is_empty() {
+            sync.name = plan::hostname().chars().take(60).collect();
+        }
+        sync.repos.retain(|r| r != &repo);
+        if on {
+            sync.repos.push(repo);
+        }
+    })?;
+    cloud_sync::NUDGE.notify_one();
+    Ok(cloud_sync_view_now(&desktop).await)
+}
+
+/// The person names this computer on Nebula Cloud ("Filip's laptop").
+#[tauri::command]
+async fn set_cloud_sync_name(desktop: State<'_, Desktop>, name: String) -> Result<CloudSyncView, String> {
+    let name: String = marv_core::printable(name.trim()).chars().take(60).collect();
+    if name.is_empty() {
+        return Err("Give this computer a name.".into());
+    }
+    desktop.store.modify_settings(|s| s.cloud_sync.get_or_insert_with(Default::default).name = name)?;
+    cloud_sync::NUDGE.notify_one();
+    Ok(cloud_sync_view_now(&desktop).await)
 }
 
 /// Kernel #41: what this launch did at start, for the page once (it closed an earlier window that stopped responding).
