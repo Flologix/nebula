@@ -5875,3 +5875,776 @@ button.space {
   border-radius: 8px;
   text-align: left;
 }
+
+/* ---------- the board and the inbox (WorkBoard, Inbox: Nebula Cloud's, on the desktop) ---------- */
+/* ---------- the decision inbox (Inbox) ---------- */
+.inbox {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.inbox-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  margin: 0;
+}
+
+.inbox-count,
+.inbox-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  font-size: 11px;
+  background: var(--tx);
+  color: var(--paper);
+}
+
+.inbox-badge {
+  margin-left: 6px;
+}
+
+.inbox-detail {
+  max-height: 120px;
+  overflow: auto;
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ---------- agent mail (Inbox): a list to work through in bulk, and a reading pane ---------- */
+.place.home .place-col:has(.mail-reading) {
+  max-width: 1240px;
+}
+
+.mail {
+  display: grid;
+  gap: 8px;
+}
+
+.mail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mail-bulk {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.mail-body {
+  display: grid;
+  gap: 12px;
+}
+
+.mail-reading .mail-body {
+  grid-template-columns: minmax(280px, 400px) 1fr;
+  align-items: start;
+}
+
+.mail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--ui-2);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.mail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 10px;
+  border-top: 1px solid var(--ui-2);
+  border-left: 3px solid transparent;
+}
+
+.mail-row:first-child {
+  border-top: 0;
+}
+
+.mail-row.mail-approval {
+  border-left-color: var(--orange, #da702c);
+}
+
+.mail-row.mail-problem {
+  border-left-color: var(--red, #d14d41);
+}
+
+.mail-row.mail-group {
+  border-left-color: var(--blue, #4385be);
+}
+
+.mail-marks {
+  grid-area: mark;
+  display: inline-flex;
+}
+
+.mail-marks > * + * {
+  margin-left: -5px;
+}
+
+.mail-tag.tag-group {
+  color: var(--blue, #4385be);
+}
+
+.mail-wait {
+  margin: 0;
+}
+
+.mail-answer.answer-queued {
+  border-left-color: var(--blue, #4385be);
+}
+
+.mail-earlier {
+  justify-self: start;
+}
+
+.mail-answer {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--ui-2);
+  border-radius: 4px;
+  background: var(--bg-2, var(--ui));
+}
+
+.mail-answer.answer-done {
+  border-left-color: var(--green);
+}
+
+.mail-answer.answer-problem {
+  border-left-color: var(--red, #d14d41);
+}
+
+.mail-answer.answer-waiting {
+  border-left-color: var(--orange, #da702c);
+}
+
+.mail-answer > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mail-answer > header .btn {
+  margin-left: auto;
+}
+
+.mail-answer p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mail-row.mail-done {
+  border-left-color: var(--green);
+}
+
+.mail-row.unread {
+  background: var(--paper);
+}
+
+/* Opened already: plainer, a step back, as read mail is. */
+.mail-row.read {
+  background: var(--bg-2, var(--ui));
+}
+
+.mail-row.read .mail-open {
+  color: var(--tx-2);
+}
+
+.mail-row.on {
+  background: var(--ui);
+}
+
+.mail-open {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(90px, 160px) 1fr auto auto;
+  grid-template-areas: "mark from line tag time";
+  gap: 2px 10px;
+  align-items: center;
+  padding: 10px 12px 10px 0;
+  background: none;
+  border: 0;
+  text-align: left;
+  color: var(--tx);
+  cursor: pointer;
+}
+
+.mail-open > :first-child {
+  grid-area: mark;
+}
+
+.mail-from {
+  grid-area: from;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-line {
+  grid-area: line;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-snippet {
+  color: var(--tx-2);
+  font-size: 13px;
+}
+
+/* New: bold, with a dot, until it's opened. */
+.mail-row.unread .mail-from,
+.mail-row.unread .mail-subject,
+.mail-row.unread .mail-time {
+  font-weight: 700;
+  color: var(--tx);
+}
+
+.mail-row.unread .mail-from::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--blue, #4385be);
+  vertical-align: 1px;
+}
+
+.mail-tag {
+  grid-area: tag;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ui);
+  color: var(--tx-2);
+}
+
+.mail-tag.tag-approval {
+  color: var(--orange, #da702c);
+}
+
+.mail-tag.tag-problem {
+  color: var(--red, #d14d41);
+}
+
+.mail-time {
+  grid-area: time;
+  color: var(--tx-2);
+}
+
+/* Narrow list (beside the pane, or a phone): who and when on one line, the subject under it. */
+.mail-reading .mail-open {
+  grid-template-columns: auto 1fr auto auto;
+  grid-template-areas: "mark from tag time" "line line line line";
+}
+
+.mail-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.mail-bulk + .mail-pages {
+  margin-left: 8px;
+}
+
+.btn.danger {
+  color: var(--red, #d14d41);
+}
+
+.mail-pane {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ui-2);
+  border-radius: 8px;
+  background: var(--paper);
+  min-width: 0;
+}
+
+.mail-pane > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mail-pane h3 {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.mail-back {
+  display: none;
+}
+
+.mail-pane .mail-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--ui);
+}
+
+.mail-thread {
+  display: grid;
+  gap: 10px;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+/* Mail-style turns: the person's on the right, tinted; the agent's on the left, plain, as a chat reads. */
+.mail-msg {
+  display: grid;
+  gap: 4px;
+  max-width: 88%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  justify-self: start;
+  background: var(--bg-2, var(--ui));
+}
+
+.mail-msg.from-you {
+  justify-self: end;
+  background: color-mix(in srgb, var(--blue, #4385be) 14%, transparent);
+}
+
+.mail-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tx-3, var(--tx-2));
+  font-size: 12px;
+}
+
+.mail-md {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.mail-md > :first-child {
+  margin-top: 0;
+}
+
+.mail-md > :last-child {
+  margin-bottom: 0;
+}
+
+.mail-md p,
+.mail-md ul,
+.mail-md ol,
+.mail-md pre {
+  margin: 0 0 8px;
+}
+
+.mail-md ul,
+.mail-md ol {
+  padding-left: 20px;
+}
+
+.mail-md li + li {
+  margin-top: 2px;
+}
+
+.mail-md h1,
+.mail-md h2,
+.mail-md h3,
+.mail-md h4 {
+  margin: 10px 0 4px;
+  font-size: 1em;
+}
+
+.mail-md code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--ui);
+  font-size: 0.9em;
+}
+
+.mail-md pre {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ui);
+  overflow-x: auto;
+}
+
+.mail-md pre code {
+  padding: 0;
+  background: none;
+}
+
+.mail-reply {
+  display: grid;
+  gap: 6px;
+}
+
+.mail-cc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mail-cc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 2px 1px 6px;
+  border-radius: 999px;
+  background: var(--ui);
+  font-size: 13px;
+}
+
+.mail-cc-find {
+  flex: 1;
+  min-width: 160px;
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--ui-2);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--tx);
+}
+
+.mail-cc-options {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--ui-2);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+.mail-cc-options button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--tx);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mail-cc-options button:hover {
+  background: var(--ui);
+}
+
+.mail-reply textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  padding: 8px;
+  border: 1px solid var(--ui-2);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--tx);
+}
+
+.mail-pane .buttons,
+.mail-pane .mail-card .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+/* A phone, or a narrow window: the pane takes the list's place, with a way back. */
+@media (max-width: 900px) {
+  .mail-reading .mail-body {
+    grid-template-columns: 1fr;
+  }
+
+  .mail-reading .mail-list {
+    display: none;
+  }
+
+  .mail-back {
+    display: inline-grid;
+  }
+
+  .mail-open {
+    grid-template-columns: auto 1fr auto auto;
+    grid-template-areas: "mark from tag time" "line line line line";
+  }
+}
+
+
+/* The board: four columns of cards, scrolling sideways on a phone. */
+.wb {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 16px;
+}
+
+.wb-head,
+.wb-new-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-cols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(200px, 1fr));
+  gap: 10px;
+  overflow-x: auto;
+  align-items: start;
+}
+
+.wb-col {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-2, var(--ui));
+}
+
+.wb-col h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-col.col-needs h2 {
+  color: var(--orange, #da702c);
+}
+
+.wb-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--ui);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.wb-card-open {
+  display: grid;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.wb-card-said {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--tx-2);
+  font-size: 13px;
+}
+
+.wb-card-said.problem {
+  color: var(--red, #d14d41);
+}
+
+.wb-card-acts {
+  display: flex;
+  gap: 6px;
+}
+
+.wb-new {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--ui);
+  border-radius: 8px;
+}
+
+.wb-new-agents {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.wb-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border: 1px solid var(--ui-2, var(--ui));
+  border-radius: 12px;
+  color: var(--tx-2);
+  font-size: 13px;
+}
+
+.wb-agent > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  color: inherit;
+}
+
+.wb-agent > button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.wb-agent-step {
+  min-width: 20px;
+  font-weight: 600;
+}
+
+.wb-agent.on {
+  border-color: var(--blue, #4385be);
+  background: color-mix(in srgb, var(--blue, #4385be) 14%, transparent);
+  color: var(--tx);
+}
+
+/* A phone: the columns one under another, in the same order, and an empty one down to its heading. */
+@media (max-width: 700px) {
+  .wb {
+    padding: 12px;
+  }
+
+  .wb-cols {
+    grid-template-columns: 1fr;
+    overflow-x: visible;
+  }
+
+  .wb-col.empty {
+    padding: 6px 8px;
+  }
+
+  .wb-col.empty > p {
+    display: none;
+  }
+}
+
+/* A phone: the reading pane's title takes the whole first line, its buttons the next (they squeezed it to a word a
+   line). */
+@media (max-width: 700px) {
+  .mail-pane > header {
+    flex-wrap: wrap;
+  }
+
+  .mail-pane > header > .grow {
+    flex: 1 1 calc(100% - 60px);
+    min-width: 0;
+  }
+
+  .mail-pane > header > .btn {
+    padding-left: 0;
+  }
+}
+
+/* The board's form fields, as the rest of the app's (they had the browser's own: a grey box and a
+   system dropdown). */
+.wb select,
+.wb textarea,
+.mail-cc-find {
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r);
+  background-color: var(--paper);
+  color: var(--tx);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.wb select {
+  height: 32px;
+  padding: 0 28px 0 10px;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23878580' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+.wb textarea {
+  width: 100%;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.wb textarea::placeholder {
+  color: var(--tx-3, var(--tx-2));
+}
+
+.wb select:focus,
+.wb textarea:focus,
+.mail-cc-find:focus {
+  border-color: var(--blue);
+}
+
+/* A task: its chats under it, a little inset, and who it's for as a badge. */
+.wb-task {
+  border-color: var(--ui-2, var(--ui));
+}
+
+.wb-task-chat {
+  display: grid;
+  gap: 4px;
+}
+
+.wb-card-in {
+  padding: 6px 8px;
+  background: var(--bg-2, var(--ui));
+}
+
+.wb-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--bg-2, var(--ui));
+  color: var(--tx-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* The board's "Done when" line, as its other fields. */
+.wb-new > input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-2);
+  border-radius: var(--r);
+  background-color: var(--paper);
+  color: var(--tx);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.wb-new > input:focus {
+  border-color: var(--blue);
+}

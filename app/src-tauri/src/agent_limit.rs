@@ -62,6 +62,19 @@ pub fn refusal(running: usize, adding: usize, paid: bool) -> Option<String> {
     })
 }
 
+/// Why starting a board task's `adding` chats beside the `running` agents is refused, or None: checked whole, as a
+/// team is, before any of its chats is made.
+pub fn task_refusal(running: usize, adding: usize, paid: bool) -> Option<String> {
+    refusal(running, adding, paid)?;
+    Some(if adding > 1 {
+        format!(
+            "{REFUSAL_START} {FREE_AGENTS} agents at once: this task starts {adding}, and {running} already run. Pick fewer agents, stop some, or go Pro for unlimited ({PRICING_URL})."
+        )
+    } else {
+        format!("{REFUSAL_START} {FREE_AGENTS} agents at once. Stop one, or go Pro for unlimited ({PRICING_URL}).")
+    })
+}
+
 /// How many of `chats` (id and whether its agent is a real agent, not a plain terminal) run now, by `running`.
 pub fn count_running<'a>(chats: impl IntoIterator<Item = (&'a str, bool)>, running: impl Fn(&str) -> bool) -> usize {
     chats.into_iter().filter(|(id, agent)| *agent && running(id)).count()
@@ -108,6 +121,14 @@ mod tests {
         let why = refusal(1, 3, false).unwrap();
         assert!(why.contains("this team has 3") && why.contains("1 already run") && why.contains("need Pro"), "{why}");
         assert_eq!(refusal(5, 6, true), None);
+    }
+
+    #[test]
+    fn a_task_is_checked_whole_and_says_so_in_its_own_words() {
+        assert_eq!(task_refusal(1, 2, false), None, "three in all fit");
+        let why = task_refusal(1, 3, false).unwrap();
+        assert!(why.starts_with(REFUSAL_START) && why.contains("this task starts 3") && why.contains("1 already run"), "{why}");
+        assert_eq!(task_refusal(10, 6, true), None);
     }
 
     #[test]

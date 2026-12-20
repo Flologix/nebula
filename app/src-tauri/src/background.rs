@@ -158,6 +158,16 @@ impl Shared {
         self.waiting.len()
     }
 
+    /// The approvals still waiting, as they were asked (their events, kept in the backlog): the inbox and the board
+    /// answer them without the chat's page.
+    pub fn pending_cards(&self) -> Vec<Value> {
+        self.recent
+            .iter()
+            .filter(|e| e["type"] == "approval" && e["id"].as_u64().is_some_and(|id| self.waiting.contains(&id)))
+            .cloned()
+            .collect()
+    }
+
     /// Its session was unloaded (it sleeps): the next page that attaches waits for the next load's `ready`, and no turn
     /// runs. The numbering goes on.
     pub fn unloaded(&mut self) {
@@ -427,6 +437,17 @@ mod tests {
 
     fn types(got: &Got) -> Vec<String> {
         got.lock().unwrap().iter().map(|e| e["type"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn only_approvals_still_waiting_are_pending_cards() {
+        let mut chat = Shared::default();
+        chat.deliver(json!({"type": "approval", "id": 1, "title": "Run a command", "command": "ls"}));
+        chat.deliver(json!({"type": "approval", "id": 2, "title": "Write a file"}));
+        chat.deliver(json!({"type": "approval_done", "id": 1}));
+        let cards = chat.pending_cards();
+        assert_eq!(cards.len(), 1);
+        assert_eq!((cards[0]["id"].as_u64(), cards[0]["title"].as_str()), (Some(2), Some("Write a file")));
     }
 
     #[test]

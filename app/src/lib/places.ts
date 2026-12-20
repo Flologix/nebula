@@ -49,11 +49,12 @@ export interface WriteMark {
   atMs: number;
 }
 
-export type Place = "home" | "folders" | "teams" | "activity" | "apps" | "settings";
+export type Place = "home" | "folders" | "board" | "teams" | "activity" | "apps" | "settings";
 
 export const PLACES: { id: Exclude<Place, "settings">; label: string; title: string }[] = [
   { id: "home", label: "Home", title: "What needs you, and what happened while you were away" },
   { id: "folders", label: "Folders", title: "Your folders and their chats" },
+  { id: "board", label: "Board", title: "Every chat as a card by where its work is: start a task, approve, review" },
   { id: "activity", label: "Activity", title: "Every agent on this computer and what it's doing" },
 ];
 

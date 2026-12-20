@@ -6,6 +6,7 @@ import { Apps } from "./components/Apps";
 import { ChatView } from "./components/ChatView";
 import { Dock } from "./components/Dock";
 import { Home } from "./components/Home";
+import { WorkBoard } from "./components/WorkBoard";
 import { Onboarding } from "./components/Onboarding";
 import { AccountGate } from "./components/AccountGate";
 import { Martian } from "./components/Martian";
@@ -816,7 +817,12 @@ function Desktop() {
           touched={touched}
           onNewHomeChat={newHomeChat}
           onAsk={(text) => void askAtHome(text)}
+          allChats={chats}
+          home={info.home}
         />
+      )}
+      {place === "board" && (
+        <WorkBoard chats={chats} live={live} touched={touched} home={info.home} root={root} rootName={rootName} onChat={openChat} onChanged={refreshChats} />
       )}
       {place === "teams" && (
         <AccountGate info={info} onInfo={setInfo} feature="Teams" pitch="A lead and workers in one folder, handing each other tasks and reporting back, while you do something else.">

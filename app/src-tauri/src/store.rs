@@ -368,6 +368,35 @@ impl Store {
         Ok(out)
     }
 
+    /// What the person did in the inbox and on the board (`inbox.json`, beside the chats): reviewed and read marks, group
+    /// threads ([`crate::inbox::Marks`]).
+    pub fn inbox(&self) -> crate::inbox::Marks {
+        read(&self.data.join("inbox.json"))
+    }
+
+    /// Reads the inbox's marks, applies `change` and saves them, under the lock.
+    pub fn modify_inbox<R>(&self, change: impl FnOnce(&mut crate::inbox::Marks) -> R) -> Result<R, String> {
+        let _guard = lock();
+        let mut marks = self.inbox();
+        let out = change(&mut marks);
+        write(&self.data.join("inbox.json"), &marks, false)?;
+        Ok(out)
+    }
+
+    /// The board's tasks (`tasks.json`, beside the chats), newest first ([`crate::tasks::Task`]).
+    pub fn tasks(&self) -> Vec<crate::tasks::Task> {
+        read(&self.data.join("tasks.json"))
+    }
+
+    /// Reads the tasks, applies `change` and saves them, under the lock.
+    pub fn modify_tasks<R>(&self, change: impl FnOnce(&mut Vec<crate::tasks::Task>) -> R) -> Result<R, String> {
+        let _guard = lock();
+        let mut tasks = self.tasks();
+        let out = change(&mut tasks);
+        write(&self.data.join("tasks.json"), &tasks, false)?;
+        Ok(out)
+    }
+
     /// The app's own data folder (chats, hang reports, problem reports).
     pub fn data_dir(&self) -> &Path {
         &self.data
