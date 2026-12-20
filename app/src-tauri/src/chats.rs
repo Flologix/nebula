@@ -78,6 +78,11 @@ pub trait Host: Send + Sync + 'static {
     /// Stops the turn running in chat `id`'s terminal (Escape, as the person would): an unattended turn past its
     /// deadline, or whose grant ended.
     fn interrupt_terminal(&self, _id: &str) {}
+    /// Whether chat `id`'s terminal plainly shows its agent at its prompt now (a rule of its own reads an idle prompt
+    /// box on its screen): it has drawn and is ready for a message. False for an agent with no rules (Marv), or none.
+    fn terminal_at_prompt(&self, _id: &str) -> bool {
+        false
+    }
     /// Whether chat `id`'s agent runs only in its terminal (Marv can't run it headless): mail starts its terminal.
     fn terminal_only(&self, _id: &str) -> bool {
         false
@@ -1607,6 +1612,10 @@ impl Chats {
     /// Activity, the sidebar and `mesh_list`, as a loaded chat's would be (kept beside the scheduler, which holds the
     /// chat asleep and counts no slot for it). Ignored once the terminal closed.
     pub fn terminal_state(&self, id: &str, state: AgentState) {
+        // Ready though it never went busy: an agent that drew its prompt within the screen's startup grace (Claude Code,
+        // started for a board task with no page showing it) is first said idle, with its prompt box plainly on screen.
+        // Waiting for a busy that never came kept what was typed for it (the task's brief) from ever going in.
+        let at_prompt = state == AgentState::Idle && self.host.terminal_at_prompt(id);
         let notices = {
             let mut inner = self.inner();
             let was = inner.terminal_states.get(id).copied();
@@ -1643,7 +1652,7 @@ impl Chats {
                 _ => {}
             }
         }
-        if state == AgentState::Busy
+        if (state == AgentState::Busy || at_prompt)
             && let Some(drawn) = inner.starting.get_mut(id)
         {
             *drawn = true;
@@ -2335,6 +2344,8 @@ pub(crate) mod tests {
         pub terminals: Mutex<Option<Vec<String>>>,
         /// The terminal turns stopped (an unattended one past its deadline, or whose grant ended).
         pub interrupted: Mutex<Vec<String>>,
+        /// Chats whose terminal shows its agent's prompt box now (`Host::terminal_at_prompt`).
+        pub at_prompt: Mutex<HashSet<String>>,
     }
 
     impl TestHost {
@@ -2358,6 +2369,7 @@ pub(crate) mod tests {
                 notified: Mutex::default(),
                 terminals: Mutex::default(),
                 interrupted: Mutex::default(),
+                at_prompt: Mutex::default(),
             })
         }
 
@@ -2388,6 +2400,10 @@ pub(crate) mod tests {
 
         fn interrupt_terminal(&self, id: &str) {
             self.interrupted.lock().unwrap().push(id.to_string());
+        }
+
+        fn terminal_at_prompt(&self, id: &str) -> bool {
+            self.at_prompt.lock().unwrap().contains(id)
         }
 
         fn start_terminal(&self, id: &str) -> Result<(), String> {
@@ -3892,6 +3908,33 @@ done
         let typed = host.typed.lock().unwrap().clone();
         assert!(typed.len() == 1 && typed[0].0 == B && typed[0].1.contains("write the README"), "{typed:?}");
         chats.terminal_closed(B);
+    }
+
+    /// A board task's brief for a chat whose terminal was started for it with no page showing it (Claude Code): typed in
+    /// once its agent is at its prompt, though it never went busy (it drew within the screen's startup grace, so the
+    /// first thing said of it was idle, its prompt box plainly on screen), and exactly once. It waited for a busy that
+    /// never came, and the brief never went in (2026-12-20: three Claude Code chats of one task, never started).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_brief_for_a_background_terminal_goes_in_once_its_prompt_shows_and_only_once() {
+        let host = TestHost::new("term-brief", Vec::new(), false);
+        *host.terminals.lock().unwrap() = Some(Vec::new());
+        let chats = Chats::new(host.clone());
+        // What `chat_terminal_type` does for a chat whose terminal isn't running: start it, then type when ready.
+        chats.to_terminal(A, &host.folder(A), false).unwrap();
+        chats.person_typed(A);
+        chats.type_when_ready(A, "Fix the login bug".into(), true);
+        // Idle before its prompt shows (an output-watched terminal before its agent drew): held.
+        chats.terminal_state(A, AgentState::Idle);
+        assert!(host.typed.lock().unwrap().is_empty(), "not before it's ready");
+        // Its prompt box is on screen, and it's said idle: in it goes, with no busy before.
+        host.at_prompt.lock().unwrap().insert(A.to_string());
+        chats.terminal_state(A, AgentState::Idle);
+        assert_eq!(*host.typed.lock().unwrap(), [(A.to_string(), "Fix the login bug".to_string())]);
+        // Its turn on it, and idle again: nothing typed twice.
+        chats.terminal_state(A, AgentState::Busy);
+        chats.terminal_state(A, AgentState::Idle);
+        assert_eq!(host.typed.lock().unwrap().len(), 1, "exactly once");
+        chats.terminal_closed(A);
     }
 
     /// A timer due for a chat whose agent runs in its terminal starts the terminal if it isn't running, and is typed in

@@ -2739,6 +2739,10 @@ async fn task_confirm(app: AppHandle, id: String, chat: String) -> Result<tasks:
     tauri::async_runtime::spawn_blocking(move || {
         let desktop = app.state::<Desktop>();
         let now = now_ms() / 1000;
+        // Only a result the person could have read: a chat whose agent hasn't answered isn't confirmed (a task's card
+        // offered Confirm for its new chats, three seconds after it was posted).
+        let record = desktop.chats().into_iter().find(|c| c.id == chat).ok_or("That chat is gone.")?;
+        tasks::may_confirm(chat_conversation(&record).as_deref())?;
         let task = desktop.store.modify_tasks(|all| {
             let task = all.iter_mut().find(|t| t.id == id).ok_or("That task is gone.")?;
             tasks::confirm(task, &chat, now)?;
@@ -3114,6 +3118,15 @@ impl chats::Host for AppHost {
 
     fn interrupt_terminal(&self, id: &str) {
         self.0.state::<terminals::Terminals>().write_key(&format!("chat:{id}"), "\x1b");
+    }
+
+    fn terminal_at_prompt(&self, id: &str) -> bool {
+        let harness = self.0.state::<Desktop>().chats().into_iter().find(|c| c.id == id).and_then(|c| c.harness);
+        let Some(rules) = agent_detect::rules_for(marv_web::terminal_agents::for_chat(harness.as_deref()).id) else {
+            return false;
+        };
+        let read = self.0.state::<terminals::Terminals>().detect(&format!("chat:{id}"), rules);
+        read.is_some_and(|d| d.rule.is_some() && d.visible_idle)
     }
 
     // Every chat on the desktop is its agent's terminal: mail and timers start it and go in there.

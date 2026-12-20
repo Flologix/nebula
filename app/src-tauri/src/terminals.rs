@@ -394,6 +394,14 @@ impl Terminals {
         output.screen_text()
     }
 
+    /// Terminal `key`'s screen read by `rules` now (its agent's: [`crate::agent_detect`]); None for a terminal without a
+    /// screen, or before its size is known.
+    pub fn detect(&self, key: &str, rules: &crate::agent_detect::Rules) -> Option<crate::agent_detect::Detection> {
+        let output = self.terms.lock().unwrap_or_else(|e| e.into_inner()).get(key)?.output.clone()?;
+        output.screen_text()?;
+        Some(output.detect(rules).1)
+    }
+
     /// The Git tab's new size.
     pub fn resize(&self, id: u64, cols: u16, rows: u16) {
         self.with(id, |t| t.resize(size(cols, rows)));

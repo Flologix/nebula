@@ -90,6 +90,16 @@ pub fn confirm(task: &mut Task, chat: &str, now: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a chat's result may be confirmed, by its conversation (`said`; None: its agent's history isn't one Nebula
+/// can read, so it can't tell, and the person decides): only once its agent has answered.
+pub fn may_confirm(said: Option<&[crate::handoff::Said]>) -> Result<(), String> {
+    match said.map(crate::inbox::ending) {
+        None | Some(crate::inbox::Ending::Done(_)) => Ok(()),
+        Some(crate::inbox::Ending::Problem(why)) => Err(format!("Its agent stopped with an error, not a result: {why}")),
+        Some(crate::inbox::Ending::Other) => Err("Its agent hasn't answered yet: confirm a chat once it has.".into()),
+    }
+}
+
 /// `task` added to `all`, newest first, the oldest past [`KEPT`] dropped.
 pub fn add(all: &mut Vec<Task>, task: Task) {
     all.insert(0, task);
@@ -141,6 +151,17 @@ mod tests {
         confirm(&mut t, "b", 200).unwrap();
         assert_eq!((t.state.as_str(), t.confirmed.clone()), ("done", Some(Confirmed { chat: "b".into(), at: 200 })));
         assert!(confirm(&mut t, "a", 300).is_err(), "already done");
+    }
+
+    #[test]
+    fn only_an_answered_chat_is_confirmed() {
+        use crate::handoff::{Said, Who};
+        let said = |who, text: &str| Said { who, text: text.into() };
+        assert!(may_confirm(Some(&[])).is_err(), "a new chat, nothing said");
+        assert!(may_confirm(Some(&[said(Who::Person, "Fix it")])).is_err(), "the brief, not answered");
+        assert!(may_confirm(Some(&[said(Who::Person, "Fix it"), said(Who::Agent, "API Error: 529")])).is_err());
+        assert!(may_confirm(Some(&[said(Who::Person, "Fix it"), said(Who::Agent, "Fixed.")])).is_ok());
+        assert!(may_confirm(None).is_ok(), "a history Nebula can't read: the person decides");
     }
 
     #[test]

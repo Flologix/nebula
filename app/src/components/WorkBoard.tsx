@@ -10,9 +10,11 @@ import {
   type TaskAudience,
   boardColumns,
   folderLabel,
+  mayConfirm,
   placeChats,
   plain,
   recentIds,
+  taskChatColumn,
   taskColumn,
   taskFolders,
 } from "../lib/board";
@@ -108,9 +110,12 @@ export function WorkBoard({
   // A task's chats sit under it, the task where its most advanced chat is; the other chats on their own, as ever.
   const inTasks = new Set(tasks.flatMap((t) => t.chats));
   const taskCards: Record<Column, BoardTask[]> = { working: [], needs: [], review: [], done: [] };
+  // An open task's chat with nothing to review hasn't answered yet: it's still its agent's (it sat in Done, with
+  // Confirm, the moment the task was posted).
+  const columnIn = (t: BoardTask, chat: string) => taskChatColumn(t.state, placed.get(chat)?.column);
   for (const t of tasks) {
     if (t.state === "done" && now - t.created > DONE_FOR) continue;
-    const column = taskColumn(t, (c) => placed.get(c)?.column);
+    const column = taskColumn(t, (c) => columnIn(t, c));
     if (column) taskCards[column].push(t);
   }
   const cards = boardColumns(shown, live, items, touched, now, inTasks);
@@ -180,10 +185,11 @@ export function WorkBoard({
         {t.doneWhen && <span className="faint small">Done when: {t.doneWhen}</span>}
         {t.chats.map((c) => {
           const p = placed.get(c);
+          const column = columnIn(t, c);
           return (
             <div key={c} className="wb-task-chat">
-              {p ? chatCard(p.column, { chat: p.chat, item: p.item }, true) : <span className="faint small">A chat that's off the board</span>}
-              {open && (p?.column === "review" || p?.column === "done") && (
+              {p && column ? chatCard(column, { chat: p.chat, item: p.item }, true) : <span className="faint small">A chat that's off the board</span>}
+              {open && mayConfirm(column, p?.item) && (
                 <div className="wb-card-acts">
                   <button className="btn primary small" disabled={busy === k} title="This chat's result is the one: the task is done" onClick={() => void act(k, () => desktop.taskConfirm(t.id, c))}>
                     Confirm
