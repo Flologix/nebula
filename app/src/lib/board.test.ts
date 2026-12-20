@@ -1,7 +1,7 @@
 // `npm test`: plain Node (node:test), the TypeScript stripped.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type InboxItem, boardColumns, folderLabel, mailAgo, placeChats, plain, readKey, recentIds, runs, sentWords, taskColumn, taskFolders } from "./board.ts";
+import { type InboxItem, boardColumns, folderLabel, mailAgo, mayConfirm, placeChats, plain, readKey, recentIds, runs, sentWords, taskChatColumn, taskColumn, taskFolders } from "./board.ts";
 import type { ChatRecord, LiveChat } from "./places.ts";
 
 type Chat = ChatRecord & { archived?: number | null };
@@ -99,4 +99,15 @@ test("a task's chats sit under it, not on their own", () => {
   const cols = boardColumns([chat("t1", NOW), chat("solo", NOW)], [live("t1", { busy: true }), live("solo", { busy: true })], [], {}, NOW, new Set(["t1"]));
   assert.deepEqual(cols.working.map((c) => c.chat.id), ["solo"]);
   assert.equal(placeChats([chat("t1", NOW)], [live("t1", { busy: true })], [], {}, NOW).get("t1")?.column, "working");
+});
+
+test("an open task's chat that hasn't answered stays Working, and only an answer in Review offers Confirm", () => {
+  assert.equal(taskChatColumn("accepted", "done"), "working", "posted a moment ago, nothing said yet");
+  assert.equal(taskChatColumn("done", "done"), "done");
+  assert.equal(taskChatColumn("accepted", "review"), "review");
+  assert.equal(taskChatColumn("accepted", undefined), undefined);
+  assert.equal(mayConfirm("review", item("a", "done")), true);
+  assert.equal(mayConfirm("review", item("a", "problem")), false, "an error isn't a result");
+  assert.equal(mayConfirm("working", undefined), false);
+  assert.equal(mayConfirm("done", undefined), false);
 });

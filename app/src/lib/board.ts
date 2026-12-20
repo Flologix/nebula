@@ -171,6 +171,15 @@ export function boardColumns<C extends ChatRecord & { archived?: number | null }
   return cards;
 }
 
+/** Where a task's chat sits: as any chat, but an open task's chat with nothing to review hasn't answered yet, so it's
+ *  still Working (it isn't Done until the person confirms the task). */
+export function taskChatColumn(state: string, column: Column | undefined): Column | undefined {
+  return state !== "done" && column === "done" ? "working" : column;
+}
+
+/** Whether a task's chat offers Confirm: only an answer in Review (never a chat that hasn't answered, nor an error). */
+export const mayConfirm = (column: Column | undefined, item: InboxItem | undefined) => column === "review" && item?.kind === "done";
+
 /** A folder as the board names it: Home for the home folder, else its last part. */
 export function folderLabel(folder: string, home: string): string {
   if (samePath(folder, home)) return "Home";
