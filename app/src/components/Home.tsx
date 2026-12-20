@@ -4,6 +4,7 @@ import { harnessTitle } from "../lib/harness";
 import { ago } from "../lib/format";
 import { type Need, type Place, chatTone, greeting, homeChats as sortHome, lastActive } from "../lib/places";
 import { awayText } from "./Activity";
+import { Inbox } from "./Inbox";
 import { ToneMarv } from "./Martian";
 
 /**
@@ -28,6 +29,8 @@ export function Home({
   touched,
   onNewHomeChat,
   onAsk,
+  allChats,
+  home: homeDir,
 }: {
   needs: Need[];
   running: number;
@@ -48,6 +51,10 @@ export function Home({
   onNewHomeChat: () => void;
   /** A new Home chat with Marv, asked this. */
   onAsk: (text: string) => void;
+  /** Every chat, full records (the inbox's). */
+  allChats: ChatRecord[];
+  /** The home folder. */
+  home: string;
 }) {
   const [question, setQuestion] = useState("");
   const summary = [`${running} running`, `${needs.length} need${needs.length === 1 ? "s" : ""} you`];
@@ -105,6 +112,7 @@ export function Home({
           </form>
           {home.recent.length > 0 && <div className="home-recent">{home.recent.slice(0, 5).map((c) => row(c, ""))}</div>}
         </section>
+        <Inbox chats={allChats} touched={touched} home={homeDir} onChat={onOpenChat} />
         {liveNow.length > 0 && (
           <section>
             <h2 className="place-h">Live now</h2>

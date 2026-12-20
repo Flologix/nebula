@@ -27,6 +27,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 }
 import { rememberAgentNames } from "./harness";
 import type { PlanStatus } from "./plan";
+import type { BoardTask, InboxPreview, InboxView, SentTo, TaskAudience } from "./board";
 import type { WorkView } from "./work";
 import type { KeptDay, OutputView } from "./output";
 
@@ -990,6 +991,27 @@ export const desktop = {
   /** The person's message for a chat's agent from another view: typed into its terminal (started if it isn't running). */
   chatTerminalType: (id: string, text: string) => invoke<void>("chat_terminal_type", { id, text }),
   chatTerminalRunning: (id: string) => invoke<boolean>("chat_terminal_running", { id }),
+  /** The inbox (src-tauri/src/inbox.rs): chats waiting on you, and those of `ids` (the recent ones) whose agent answered
+   * or failed since you took them off it; group threads. */
+  inbox: (ids: string[]) => invoke<InboxView>("inbox_list", { ids }),
+  /** A chat's last `last` messages (8 by default), read from its agent's own history. */
+  inboxPreview: (id: string, last?: number) => invoke<InboxPreview>("inbox_preview", { id, last: last ?? null }),
+  /** Your mark at the version you saw: `reviewed` (off the inbox, Done on the board) or `read` (opened). */
+  inboxMark: (kind: "reviewed" | "read", key: string, version: number) => invoke<void>("inbox_mark", { kind, key, version }),
+  inboxGroupArchive: (id: string) => invoke<void>("inbox_group_archive", { id }),
+  /** Your message into each chat's terminal (several kept as one thread; `group`: the thread it adds to). */
+  inboxSend: (chats: string[], text: string, group?: string) => invoke<SentTo>("inbox_send", { chats, text, group: group ?? null }),
+  /** Your answer to a card a chat's door asked, as its page would send it. */
+  inboxAnswer: (chat: string, card: number, decision: "yes" | "no" | "always") =>
+    invoke<void>("chat_message", { id: chat, message: { type: "approval", id: card, decision } }),
+  /** The board's tasks (src-tauri/src/tasks.rs: Cloud's job record, for your own agents), newest first. */
+  taskList: () => invoke<BoardTask[]>("task_list"),
+  /** A task for your own agents (`audience` "mine"; the wider rings are Nebula Cloud's): a chat in `folder` (relative,
+   * or `~`) for each of `agents`, each started with the brief and what done looks like. */
+  taskPost: (folder: string, agents: string[], brief: string, doneWhen: string, audience: TaskAudience = "mine") =>
+    invoke<SentTo & { task: BoardTask | null }>("task_post", { folder, agents, brief, doneWhen: doneWhen || null, audience }),
+  /** Your word that chat `chat`'s result is the one: the task is done. */
+  taskConfirm: (id: string, chat: string) => invoke<BoardTask>("task_confirm", { id, chat }),
   pullModel: (name: string, onProgress: (line: string) => void) => {
     const channel = new Channel<string>();
     channel.onmessage = onProgress;

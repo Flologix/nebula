@@ -17,6 +17,7 @@ mod dock;
 mod github;
 mod handoff;
 mod hang_report;
+mod inbox;
 mod instance;
 pub mod login_env;
 mod marv_config;
@@ -24,6 +25,7 @@ mod notify;
 mod output;
 mod plan;
 mod store;
+mod tasks;
 mod teams;
 mod terminal_events;
 mod terminals;
@@ -2276,6 +2278,483 @@ fn chat_terminal_close(desktop: State<'_, Desktop>, terminals: State<'_, termina
 #[tauri::command]
 fn chat_terminal_running(terminals: State<'_, terminals::Terminals>, id: String) -> bool {
     terminals.running(&format!("chat:{id}"))
+}
+
+// ---------- the inbox and the board (`inbox`) ----------
+
+/// Chat `chat`'s conversation as its agent's own history keeps it ([`handoff::conversation`]); None when Nebula can't
+/// read that agent's history (or the chat's folder is gone).
+fn chat_conversation(chat: &Chat) -> Option<Vec<handoff::Said>> {
+    let (dir, _) = work_root(chat).ok()?;
+    let agent = marv_web::terminal_agents::for_chat(chat.harness.as_deref()).id;
+    handoff::conversation(agent, chat.session_id.as_deref(), &dir, &marv_session::paths::home_dir(), &marv_dir())
+}
+
+/// A chat's state when its conversation was read: busy, waiting, its terminal running.
+type ReadIn = (bool, usize, bool);
+
+/// Each chat's conversation as last read, with the state it was read in and when. The inbox is asked every few
+/// seconds, and reading a history costs more than that allows (a Codex rollout is found among all of them, OpenCode's
+/// is a database): it's read again when the chat's state changes (a turn ended), or after [`CONVERSATION_FOR`].
+static CONVERSATIONS: Mutex<std::collections::BTreeMap<String, Read>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// One chat's conversation as read: when, in which state, and what it said (None: not readable).
+type Read = (std::time::Instant, ReadIn, Option<Vec<handoff::Said>>);
+
+const CONVERSATION_FOR: Duration = Duration::from_secs(30);
+
+/// Chat `chat`'s conversation, from [`CONVERSATIONS`] while it's fresh for `state`, else read again (`fresh`: always).
+fn conversation_cached(chat: &Chat, state: ReadIn, fresh: bool) -> Option<Vec<handoff::Said>> {
+    if !fresh
+        && let Some((at, was, said)) = CONVERSATIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&chat.id)
+        && *was == state
+        && at.elapsed() < CONVERSATION_FOR
+    {
+        return said.clone();
+    }
+    let said = chat_conversation(chat);
+    CONVERSATIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(chat.id.clone(), (std::time::Instant::now(), state, said.clone()));
+    said
+}
+
+/// One row of the inbox: a chat waiting on the person, or one whose agent answered or failed since they last looked.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxItem {
+    /// `approval`, `problem` or `done`.
+    kind: &'static str,
+    chat: String,
+    title: String,
+    /// The chat's folder (full path).
+    folder: String,
+    /// What runs it: its harness, or `marv`.
+    agent: String,
+    /// The first line of its last reply, or its error.
+    summary: Option<String>,
+    /// A card its door asked (answered with `chat_message`'s `approval`), as the chat's page shows it.
+    approval: Option<Value>,
+    /// What its terminal asks (Claude Code's permission prompt, a login): answered there.
+    question: Option<String>,
+    /// What a mark records: the conversation's length, or the question's [`inbox::signature`].
+    version: u64,
+    read: bool,
+}
+
+/// One chat's answer in a group thread.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupAnswer {
+    chat: String,
+    title: String,
+    folder: String,
+    agent: String,
+    /// [`inbox::answer_state`]'s word.
+    state: &'static str,
+    said: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxThread {
+    id: String,
+    messages: Vec<inbox::GroupMessage>,
+    at: u64,
+    answers: Vec<GroupAnswer>,
+    version: u64,
+    read: bool,
+}
+
+#[derive(Serialize)]
+struct InboxView {
+    items: Vec<InboxItem>,
+    groups: Vec<InboxThread>,
+}
+
+/// The inbox (`inbox`): every chat waiting on the person, then each of `ids` (the chats the page counts as recent,
+/// not archived) whose agent answered or failed since the person took it off the inbox, then the group threads.
+#[tauri::command]
+async fn inbox_list(app: AppHandle, ids: Vec<String>) -> Result<InboxView, String> {
+    tauri::async_runtime::spawn_blocking(move || inbox_view(&app, &ids)).await.map_err(|e| e.to_string())
+}
+
+fn inbox_view(app: &AppHandle, ids: &[String]) -> InboxView {
+    let desktop = app.state::<Desktop>();
+    let terminals = app.state::<terminals::Terminals>();
+    let marks = desktop.store.inbox();
+    let states: HashMap<String, background::LiveState> = desktop.live.states().into_iter().map(|s| (s.id.clone(), s)).collect();
+    let chats: Vec<Chat> = desktop.chats().into_iter().filter(|c| c.archived.is_none()).collect();
+    let state_of = |c: &Chat| -> ReadIn {
+        let s = states.get(&c.id);
+        (s.is_some_and(|s| s.busy), s.map_or(0, |s| s.waiting), terminals.running(&format!("chat:{}", c.id)))
+    };
+    let agent_of = |c: &Chat| c.harness.clone().unwrap_or_else(|| marv_web::terminal_agents::MARV.to_string());
+    let item = |c: &Chat, kind: &'static str, version: u64| InboxItem {
+        kind,
+        chat: c.id.clone(),
+        title: c.title.clone(),
+        folder: c.folder.clone(),
+        agent: agent_of(c),
+        summary: None,
+        approval: None,
+        question: None,
+        version,
+        read: false,
+    };
+    let mut items = Vec::new();
+    let mut lengths: HashMap<String, u64> = HashMap::new();
+    for c in &chats {
+        let (busy, waiting, running) = state_of(c);
+        // Blocked agents first: each card its door asked, else what its terminal shows.
+        if waiting > 0 {
+            let cards = desktop.live.pending_cards(&c.id);
+            if cards.is_empty() {
+                let question = terminals.screen(&format!("chat:{}", c.id)).map(|s| inbox::screen_question(&s));
+                let mut it = item(c, "approval", inbox::signature(question.as_deref().unwrap_or_default()));
+                it.read = marks.is_read(&format!("{}#asks", c.id), it.version);
+                it.question = Some(question.filter(|q| !q.is_empty()).unwrap_or_else(|| "It's waiting for you.".into()));
+                items.push(it);
+            }
+            for card in cards {
+                let id = card["id"].as_u64().unwrap_or_default();
+                let mut it = item(c, "approval", id);
+                it.read = marks.read.contains_key(&format!("{}#{id}", c.id));
+                it.approval = Some(card);
+                items.push(it);
+            }
+            continue;
+        }
+        if busy || !ids.contains(&c.id) {
+            continue;
+        }
+        let Some(said) = conversation_cached(c, (busy, waiting, running), false) else { continue };
+        let version = said.len() as u64;
+        lengths.insert(c.id.clone(), version);
+        if marks.is_reviewed(&c.id, version) {
+            continue;
+        }
+        let (kind, line) = match inbox::ending(&said) {
+            inbox::Ending::Done(line) => ("done", line),
+            inbox::Ending::Problem(line) => ("problem", line),
+            inbox::Ending::Other => continue,
+        };
+        let mut it = item(c, kind, version);
+        it.summary = Some(marv_core::printable(&line));
+        it.read = marks.is_read(&c.id, version);
+        items.push(it);
+    }
+    let rank = |k: &str| match k {
+        "approval" => 0,
+        "problem" => 1,
+        _ => 2,
+    };
+    items.sort_by_key(|i| rank(i.kind));
+    // Group threads (a message sent to several chats): one row each, with how each chat answered; the rows its chats
+    // would have had since are folded into it.
+    let now = now_ms() / 1000;
+    let mut groups = Vec::new();
+    for g in marks.groups.iter().filter(|g| !g.archived && now.saturating_sub(g.at) <= inbox::RECENT_SECS) {
+        let mut answers = Vec::new();
+        let mut seen = g.messages.len().to_string();
+        for c in g.chats.iter().filter_map(|id| chats.iter().find(|c| &c.id == id)) {
+            let (busy, waiting, running) = state_of(c);
+            let said = if busy || waiting > 0 { None } else { conversation_cached(c, (busy, waiting, running), false) };
+            let base = g.base.get(&c.id).copied().unwrap_or_default();
+            let (state, line) = inbox::answer_state(waiting > 0, busy, running, said.as_deref(), base);
+            seen.push_str(&format!(";{}:{state}:{}", c.id, said.as_ref().map_or(0, Vec::len)));
+            answers.push(GroupAnswer {
+                chat: c.id.clone(),
+                title: c.title.clone(),
+                folder: c.folder.clone(),
+                agent: agent_of(c),
+                state,
+                said: marv_core::printable(&line),
+            });
+        }
+        if answers.is_empty() {
+            continue;
+        }
+        items.retain(|i| {
+            i.kind == "approval"
+                || !g.chats.contains(&i.chat)
+                || lengths.get(&i.chat).is_some_and(|n| *n <= g.base.get(&i.chat).copied().unwrap_or_default())
+        });
+        let version = inbox::signature(&seen);
+        groups.push(InboxThread {
+            id: g.id.clone(),
+            messages: g.messages.clone(),
+            at: g.at,
+            answers,
+            version,
+            read: marks.is_read(&format!("group:{}", g.id), version),
+        });
+    }
+    InboxView { items, groups }
+}
+
+/// One message of a chat's conversation, for the inbox's reading pane.
+#[derive(Serialize)]
+struct Spoken {
+    /// `Person` or `Agent`.
+    from: &'static str,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InboxPreview {
+    messages: Vec<Spoken>,
+    /// How many came before these.
+    earlier: usize,
+    working: bool,
+    /// Whether Nebula can read this agent's history at all.
+    readable: bool,
+}
+
+/// The reading pane: chat `id`'s last `last` messages (8 by default) as its agent's history keeps them, read now.
+#[tauri::command]
+async fn inbox_preview(app: AppHandle, id: String, last: Option<usize>) -> Result<InboxPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
+        let state = desktop.live.states().into_iter().find(|s| s.id == id);
+        let (busy, waiting) = state.map_or((false, 0), |s| (s.busy, s.waiting));
+        let running = app.state::<terminals::Terminals>().running(&format!("chat:{id}"));
+        let said = conversation_cached(&chat, (busy, waiting, running), true);
+        let all = said.as_deref().unwrap_or_default();
+        let last = last.unwrap_or(8).clamp(1, 500);
+        let messages = all[all.len().saturating_sub(last)..]
+            .iter()
+            .map(|m| Spoken {
+                from: if m.who == handoff::Who::Person { "Person" } else { "Agent" },
+                text: marv_core::printable(&m.text.chars().take(4_000).collect::<String>()),
+            })
+            .collect();
+        Ok(InboxPreview { messages, earlier: all.len().saturating_sub(last), working: busy, readable: said.is_some() })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The person marked something in the inbox at the version they saw: `reviewed` (a chat off the inbox, or Done on the
+/// board: back when it says more) or `read` (opened, still there).
+#[tauri::command]
+fn inbox_mark(desktop: State<'_, Desktop>, kind: String, key: String, version: u64) -> Result<(), String> {
+    desktop.store.modify_inbox(|marks| match kind.as_str() {
+        "reviewed" => {
+            marks.reviewed.insert(key, version);
+            Ok(())
+        }
+        "read" => {
+            marks.read.insert(key, version);
+            Ok(())
+        }
+        _ => Err(format!("\"{}\" isn't an inbox mark.", marv_core::printable(&kind))),
+    })?
+}
+
+/// The person archived a group thread: off the inbox (each of its chats too, as they are now) until they add to it.
+#[tauri::command]
+async fn inbox_group_archive(app: AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        let chats = desktop.store.modify_inbox(|marks| marks.archive_group(&id))??;
+        let lengths: Vec<(String, u64)> = desktop
+            .chats()
+            .iter()
+            .filter(|c| chats.contains(&c.id))
+            .filter_map(|c| Some((c.id.clone(), chat_conversation(c)?.len() as u64)))
+            .collect();
+        desktop.store.modify_inbox(|marks| marks.reviewed.extend(lengths))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// What a send to several chats came to: the chats it went into, and those it couldn't (title and why).
+#[derive(Serialize)]
+struct SentTo {
+    sent: Vec<String>,
+    missed: Vec<Value>,
+    group: Option<String>,
+    /// A task's new chats.
+    chats: Vec<String>,
+}
+
+/// `text` into each of `chats`' terminals as the person's message ([`chat_terminal_type`]: started if it isn't running,
+/// past Free's limit refused by name), and several kept as one group thread (`group`: the thread this adds to).
+async fn send_to(app: &AppHandle, chats: &[String], text: &str, group: Option<&str>) -> SentTo {
+    let records = app.state::<Desktop>().chats();
+    // Each chat's conversation length before it, so the thread knows its answer from what it said before.
+    let base: std::collections::BTreeMap<String, u64> = if chats.len() > 1 || group.is_some() {
+        let wanted: Vec<Chat> = records.iter().filter(|c| chats.contains(&c.id)).cloned().collect();
+        tauri::async_runtime::spawn_blocking(move || {
+            wanted.iter().map(|c| (c.id.clone(), chat_conversation(c).map_or(0, |s| s.len() as u64))).collect()
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let (mut sent, mut missed) = (Vec::new(), Vec::new());
+    for id in chats {
+        let record = records.iter().find(|c| &c.id == id);
+        let title = record.map(|c| c.title.clone()).unwrap_or_default();
+        // A plain Terminal chat is a shell: the message would run as a command, never typed in as a message.
+        let shell = record.is_some_and(|c| {
+            marv_web::terminal_agents::for_chat(c.harness.as_deref()).kind == marv_web::terminal_agents::Kind::Shell
+        });
+        let done = match record {
+            None => Err("That chat is gone.".to_string()),
+            Some(_) if shell => Err("It's a plain terminal, not an agent: nothing is typed into it.".to_string()),
+            Some(_) => chat_terminal_type(app.clone(), id.clone(), text.to_string()).await,
+        };
+        match done {
+            Ok(()) => sent.push(id.clone()),
+            Err(why) => missed.push(serde_json::json!({"chat": id, "title": title, "why": why})),
+        }
+    }
+    let group = (chats.len() > 1 && !sent.is_empty())
+        .then(|| {
+            app.state::<Desktop>().store.modify_inbox(|marks| marks.add_to_group(group, chats, text, now_ms() / 1000, base)).ok()
+        })
+        .flatten();
+    SentTo { sent, missed, group, chats: Vec::new() }
+}
+
+/// The person replies from the inbox to one chat or several at once (Cc, or a reply to a group thread): into each, and
+/// several kept as one thread whose answers the inbox shows together.
+#[tauri::command]
+async fn inbox_send(app: AppHandle, chats: Vec<String>, text: String, group: Option<String>) -> Result<SentTo, String> {
+    let mut unique: Vec<String> = Vec::new();
+    for c in chats {
+        if !unique.contains(&c) {
+            unique.push(c);
+        }
+    }
+    if unique.is_empty() || unique.len() > 20 {
+        return Err("Send to between 1 and 20 chats.".into());
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write a message first.".into());
+    }
+    Ok(send_to(&app, &unique, text, group.as_deref()).await)
+}
+
+/// A task's agent as a chat's harness (None: Marv): one Nebula can run here, and never the plain terminal (the brief
+/// would run as a shell command).
+fn task_harness(agent: &str) -> Result<Option<String>, String> {
+    if agent == marv_web::terminal_agents::MARV {
+        return Ok(None);
+    }
+    let found = marv_web::terminal_agents::find(agent)
+        .ok_or_else(|| format!("\"{}\" isn't an agent Nebula can run.", marv_core::printable(agent)))?;
+    if found.kind == marv_web::terminal_agents::Kind::Shell {
+        return Err("A plain terminal can't take a task: pick an agent.".into());
+    }
+    check_harness(agent)?;
+    Ok(Some(agent.to_string()))
+}
+
+/// The board's tasks ([`tasks::Task`]), newest first.
+#[tauri::command]
+fn task_list(desktop: State<'_, Desktop>) -> Vec<tasks::Task> {
+    desktop.store.tasks()
+}
+
+/// What posting a task came to: the task, and how its brief went into its chats.
+#[derive(Serialize)]
+struct Posted {
+    task: Option<tasks::Task>,
+    #[serde(flatten)]
+    sent: SentTo,
+}
+
+/// A task from the board (Cloud's `task_post`, for the person's own agents: `audience` "mine"): a new chat in `folder`
+/// (relative to the top folder, or `~`) for each of `agents` (`picks`), each started with the brief and what done looks
+/// like, kept as a task with its chats under it, and several as one thread. The person writes the brief and confirms
+/// the result they want; the agents do the work in between. Checked whole before any chat is made (who it's for, the
+/// agents, Free's limit, as a team's start is). Several chats in a git folder each work in their own worktree: they'd
+/// edit the same files.
+#[tauri::command]
+async fn task_post(
+    app: AppHandle,
+    folder: String,
+    agents: Vec<String>,
+    brief: String,
+    done_when: Option<String>,
+    audience: String,
+) -> Result<Posted, String> {
+    tasks::check_audience(&audience)?;
+    let titles = inbox::task_titles(&brief, &agents)?;
+    let harnesses = agents.iter().map(|a| task_harness(a)).collect::<Result<Vec<_>, _>>()?;
+    {
+        let (desktop, terminals) = (app.state::<Desktop>(), app.state::<terminals::Terminals>());
+        let paid = agent_limit::paid(&marv_dir(), now_ms() / 1000);
+        if let Some(why) = agent_limit::task_refusal(running_agents(&desktop, &terminals), agents.len(), paid) {
+            return Err(why);
+        }
+    }
+    let worktree = agents.len() > 1 && folder_in_git(app.state::<Desktop>(), folder.clone());
+    let (mut chats, mut missed, mut full) = (Vec::new(), Vec::new(), String::new());
+    for (title, harness) in titles.iter().zip(harnesses) {
+        match create_chat(app.state::<Desktop>(), folder.clone(), title.clone(), None, harness, Some(worktree)).await {
+            Ok(chat) => {
+                full = chat.folder.clone();
+                chats.push(chat.id);
+            }
+            Err(why) => missed.push(serde_json::json!({"title": title, "why": why})),
+        }
+    }
+    let task = (!chats.is_empty()).then(|| tasks::Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        title: titles[0].clone(),
+        brief: brief.trim().to_string(),
+        done_when: done_when.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string),
+        audience: audience.clone(),
+        project: folder.clone(),
+        folder: full,
+        picks: agents.clone(),
+        chats: chats.clone(),
+        state: "accepted".into(),
+        created: now_ms() / 1000,
+        confirmed: None,
+    });
+    if let Some(task) = &task {
+        app.state::<Desktop>().store.modify_tasks(|all| tasks::add(all, task.clone()))?;
+    }
+    let mut sent = send_to(&app, &chats, &tasks::first_message(&brief, done_when.as_deref()), None).await;
+    missed.append(&mut sent.missed);
+    (sent.missed, sent.chats) = (missed, chats);
+    Ok(Posted { task, sent })
+}
+
+/// The person confirms chat `chat`'s result for task `id` (Cloud's `task_confirm`, unsigned here: [`tasks`]): the task
+/// is done, and its chats leave Review as they are now.
+#[tauri::command]
+async fn task_confirm(app: AppHandle, id: String, chat: String) -> Result<tasks::Task, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        let now = now_ms() / 1000;
+        let task = desktop.store.modify_tasks(|all| {
+            let task = all.iter_mut().find(|t| t.id == id).ok_or("That task is gone.")?;
+            tasks::confirm(task, &chat, now)?;
+            Ok::<_, String>(task.clone())
+        })??;
+        let lengths: Vec<(String, u64)> = desktop
+            .chats()
+            .iter()
+            .filter(|c| task.chats.contains(&c.id))
+            .filter_map(|c| Some((c.id.clone(), chat_conversation(c)?.len() as u64)))
+            .collect();
+        desktop.store.modify_inbox(|marks| marks.reviewed.extend(lengths))?;
+        Ok(task)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Whether the Git tab's folder is a git repository (lazygit runs only in one). An empty `.git` (a sandbox
@@ -5402,6 +5881,14 @@ pub fn run() {
             git_init_here,
             chat_terminal_open,
             chat_terminal_type,
+            inbox_list,
+            inbox_preview,
+            inbox_mark,
+            inbox_group_archive,
+            inbox_send,
+            task_post,
+            task_list,
+            task_confirm,
             terminal_agents,
             own_agents,
             add_own_agent,

@@ -951,6 +951,11 @@ impl Chats {
         self.inner().residents.len()
     }
 
+    /// Chat `id`'s approvals waiting for the person, as they were asked (none when it has no record).
+    pub fn pending_cards(&self, id: &str) -> Vec<Value> {
+        self.with_resident(id, |r| r.shared().pending_cards()).unwrap_or_default()
+    }
+
     /// For the sidebar.
     pub fn states(&self) -> Vec<background::LiveState> {
         let inner = self.inner();
