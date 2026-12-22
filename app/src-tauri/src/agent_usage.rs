@@ -75,24 +75,40 @@ impl Rate {
 pub fn rate(model: &str) -> Option<Rate> {
     let m = model.to_ascii_lowercase();
     let m = m.strip_prefix("anthropic/").unwrap_or(&m);
-    // (id prefix, price): the first that matches, so a longer id comes before its family.
+    // (id, price): the model itself, or it with a date or a tag after it. A later model whose id only starts the same
+    // isn't it (`claude-opus-5-6` was priced as `claude-opus-5`): not known here yet, it has no price.
     const PRICES: &[(&str, Rate)] = &[
+        ("claude-fable-5-2", Rate::standard(8.0, 40.0).read_at(0.20)),
+        ("claude-mythos-5-2", Rate::standard(8.0, 40.0).read_at(0.20)),
+        ("claude-fable-5-1", Rate::standard(10.0, 50.0).read_at(0.25)),
         ("claude-fable-5", Rate::standard(10.0, 50.0).read_at(0.25)),
         ("claude-mythos-5", Rate::standard(10.0, 50.0).read_at(0.25)),
+        ("claude-opus-5-6", Rate::standard(4.0, 20.0).read_at(0.20)),
         ("claude-opus-5-5", Rate::standard(4.0, 20.0).read_at(0.20)),
         ("claude-opus-5", Rate::standard(5.0, 25.0)),
         ("claude-opus-4-8", Rate::standard(5.0, 25.0)),
         ("claude-opus-4-7", Rate::standard(5.0, 25.0)),
         ("claude-opus-4-6", Rate::standard(5.0, 25.0)),
         ("claude-opus-4-5", Rate::standard(5.0, 25.0)),
+        ("claude-opus-4-1", Rate::standard(15.0, 75.0)),
         ("claude-opus-4", Rate::standard(15.0, 75.0)),
+        ("claude-sonnet-5-6", Rate::standard(2.0, 10.0).read_at(0.10)),
+        ("claude-sonnet-5-5", Rate::standard(2.0, 10.0).read_at(0.20)),
         ("claude-sonnet-5", Rate::standard(2.0, 10.0).read_at(0.20)),
+        ("claude-sonnet-4-6", Rate::standard(3.0, 15.0)),
+        ("claude-sonnet-4-5", Rate::standard(3.0, 15.0)),
         ("claude-sonnet-4", Rate::standard(3.0, 15.0)),
         ("claude-haiku-5-5", Rate::standard(0.10, 0.50)),
         ("claude-haiku-4-5", Rate::standard(1.0, 5.0)),
         ("claude-3-5-haiku", Rate::standard(0.80, 4.0)),
     ];
-    PRICES.iter().find(|(prefix, _)| m.starts_with(prefix)).map(|(_, rate)| *rate)
+    let is = |id: &str| {
+        m.strip_prefix(id).is_some_and(|rest| {
+            let minor = rest.strip_prefix('-').map(|r| r.bytes().take_while(u8::is_ascii_digit).count());
+            !rest.starts_with(|c: char| c.is_ascii_digit()) && !matches!(minor, Some(1..=5))
+        })
+    };
+    PRICES.iter().find(|(id, _)| is(id)).map(|(_, rate)| *rate)
 }
 
 /// Milliseconds since the epoch of an RFC 3339 time (`2026-11-13T03:23:09.935Z`), to the second; `None` if it isn't
@@ -441,6 +457,20 @@ mod tests {
         assert_eq!(parse_time("2026-11-13T03:23:09.935Z"), Some(1_794_540_189_000));
         assert_eq!(parse_time("2026-11-13T05:23:09+02:00"), parse_time("2026-11-13T03:23:09Z"));
         assert_eq!(parse_time("yesterday"), None);
+    }
+
+    /// Each model by its own price: a newer one whose id starts as an older one's isn't priced as it.
+    #[test]
+    fn a_model_is_priced_as_itself_or_not_at_all() {
+        let input = |model: &str| rate(model).map(|r| r.input);
+        assert_eq!(input("claude-opus-5-6"), Some(4.0));
+        assert_eq!(input("claude-opus-5"), Some(5.0));
+        assert_eq!(input("claude-opus-5-20260801"), Some(5.0));
+        assert_eq!(input("anthropic/claude-fable-5-2"), Some(8.0));
+        assert_eq!(input("claude-sonnet-5-6[1m]"), Some(2.0));
+        assert_eq!(rate("claude-sonnet-5-6").map(|r| r.cache_read), Some(0.10));
+        assert_eq!(input("claude-opus-5-7"), None);
+        assert_eq!(input("claude-opus-50"), None);
     }
 
     /// Claude Code writes a reply's usage on each of its lines (text, then a tool call): one request. Its cache writes

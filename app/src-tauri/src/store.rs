@@ -249,8 +249,16 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn read<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else { return T::default() };
-    match serde_json::from_str(&text) {
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                crate::applog::warn("store", &format!("{} couldn't be read ({e})", path.display()));
+            }
+            return T::default();
+        }
+    };
+    match serde_json::from_slice(&text) {
         Ok(value) => value,
         Err(e) => {
             // A file that is there but doesn't parse (torn by a crash, edited by hand) is kept aside: reading it as
@@ -264,6 +272,17 @@ fn read<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
             crate::applog::warn("store", &format!("{} doesn't parse ({e}); starting empty, the file {note}", path.display()));
             T::default()
         }
+    }
+}
+
+/// Refuses a change to a file that is there but can't be read just now (locked by a backup or virus scanner, too many
+/// files open, a disk error): it read as "nothing", and saving the change over it lost every chat.
+fn readable(path: &Path) -> Result<(), String> {
+    match std::fs::read(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{} can't be read just now ({e}), so nothing was changed. Try again.", path.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -327,6 +346,7 @@ impl Store {
     /// Reads the settings, applies `change` and saves them, under the lock: two changes at once both land.
     pub fn modify_settings<R>(&self, change: impl FnOnce(&mut Settings) -> R) -> Result<R, String> {
         let _guard = lock();
+        readable(&self.config.join("settings.json"))?;
         let mut settings = self.settings();
         let out = change(&mut settings);
         write(&self.config.join("settings.json"), &settings, true)?;
@@ -362,6 +382,7 @@ impl Store {
     /// threads at once all land). `change` returns what the caller wants back.
     pub fn modify_chats<R>(&self, change: impl FnOnce(&mut Vec<Chat>) -> R) -> Result<R, String> {
         let _guard = lock();
+        readable(&self.data.join("chats.json"))?;
         let mut chats = self.chats();
         let out = change(&mut chats);
         write(&self.data.join("chats.json"), &chats, false)?;
@@ -377,6 +398,7 @@ impl Store {
     /// Reads the inbox's marks, applies `change` and saves them, under the lock.
     pub fn modify_inbox<R>(&self, change: impl FnOnce(&mut crate::inbox::Marks) -> R) -> Result<R, String> {
         let _guard = lock();
+        readable(&self.data.join("inbox.json"))?;
         let mut marks = self.inbox();
         let out = change(&mut marks);
         write(&self.data.join("inbox.json"), &marks, false)?;
@@ -391,6 +413,7 @@ impl Store {
     /// Reads the tasks, applies `change` and saves them, under the lock.
     pub fn modify_tasks<R>(&self, change: impl FnOnce(&mut Vec<crate::tasks::Task>) -> R) -> Result<R, String> {
         let _guard = lock();
+        readable(&self.data.join("tasks.json"))?;
         let mut tasks = self.tasks();
         let out = change(&mut tasks);
         write(&self.data.join("tasks.json"), &tasks, false)?;

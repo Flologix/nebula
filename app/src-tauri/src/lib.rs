@@ -11,6 +11,7 @@ mod apps;
 mod background;
 mod chats;
 mod checkpoints;
+mod claude_update;
 mod delegates;
 pub mod dmabuf;
 mod dock;
@@ -219,13 +220,14 @@ impl Desktop {
     fn chats(&self) -> Vec<Chat> {
         let mut chats = self.store.chats();
         if let Ok(root) = self.root()
-            && chats.iter().any(|c| !c.folder.starts_with('/'))
+            // Not `starts_with('/')`: a Windows path never does, and every look at the chats saved them all again.
+            && chats.iter().any(|c| !Path::new(&c.folder).is_absolute())
         {
-            for chat in chats.iter_mut().filter(|c| !c.folder.starts_with('/')) {
+            for chat in chats.iter_mut().filter(|c| !Path::new(&c.folder).is_absolute()) {
                 chat.folder = root.join(&chat.folder).to_string_lossy().trim_end_matches('/').to_string();
             }
             let _ = self.store.modify_chats(|saved| {
-                for chat in saved.iter_mut().filter(|c| !c.folder.starts_with('/')) {
+                for chat in saved.iter_mut().filter(|c| !Path::new(&c.folder).is_absolute()) {
                     chat.folder = root.join(&chat.folder).to_string_lossy().trim_end_matches('/').to_string();
                 }
             });
@@ -1124,16 +1126,25 @@ fn rename_entry(desktop: State<'_, Desktop>, rel: String, name: String) -> Resul
     desktop.chats();
     let renamed = tree::rename(&desktop.root()?, &rel, &name)?;
     let to = desktop.full(&renamed)?;
-    // Chats in the folder (or below it) follow it.
-    desktop.store.modify_chats(|chats| {
+    // Chats in the folder (or below it) follow it, and their worktrees are told where their repository is now.
+    let moved = desktop.store.modify_chats(|chats| {
+        let mut moved = std::collections::BTreeSet::new();
         for chat in chats {
-            if chat.folder == from {
-                chat.folder = to.clone();
-            } else if let Some(below) = chat.folder.strip_prefix(&format!("{from}/")) {
-                chat.folder = format!("{to}/{below}");
+            if let Ok(below) = Path::new(&chat.folder).strip_prefix(&from) {
+                let folder = if below.as_os_str().is_empty() { PathBuf::from(&to) } else { Path::new(&to).join(below) };
+                chat.folder = folder.to_string_lossy().into_owned();
+                if chat.worktree.is_some() {
+                    moved.insert(folder);
+                }
             }
         }
+        moved
     })?;
+    for repo in moved {
+        if let Err(e) = worktrees::repair(&repo) {
+            applog::warn("worktrees", &format!("{}'s worktrees weren't repaired: {e}", repo.display()));
+        }
+    }
     Ok(renamed)
 }
 
@@ -1337,6 +1348,7 @@ async fn delete_chat(
         note = match tauri::async_runtime::spawn_blocking(move || worktrees::remove_if_clean(&folder, &wt)).await {
             Ok(worktrees::Cleanup::Kept(why)) => Some(why),
             Ok(worktrees::Cleanup::Removed) => None,
+            Ok(worktrees::Cleanup::RemovedKeeping(note)) => Some(note),
             Err(e) => Some(e.to_string()),
         };
     }
@@ -1583,8 +1595,9 @@ struct TerminalAgentInfo {
     name: &'static str,
     installed: bool,
     install: &'static str,
-    /// Its winget package, on Windows only: the picker offers Install for it ([`install_package`]).
-    winget: Option<&'static str>,
+    /// What Install in the picker asks for ([`install_package`]): its winget package on Windows, Claude Code's own
+    /// installer elsewhere. None: Nebula doesn't install it.
+    package: Option<&'static str>,
     /// `known`, `own` (the person added it) or `shell` (a plain terminal).
     kind: marv_web::terminal_agents::Kind,
 }
@@ -1604,7 +1617,7 @@ fn terminal_agents() -> Vec<TerminalAgentInfo> {
                 a.installed().is_some()
             },
             install: a.install,
-            winget: a.winget.filter(|_| cfg!(windows)),
+            package: if cfg!(windows) { a.winget } else { Some(CLAUDE_INSTALLER).filter(|id| a.id == *id) },
             kind: a.kind,
         })
         .collect()
@@ -1647,6 +1660,15 @@ fn remove_own_agent(desktop: State<'_, Desktop>, id: String) -> Result<Vec<marv_
     Ok(list)
 }
 
+/// Claude Code from Anthropic's own installer (macOS and Linux), which needs no password and lets it keep itself current.
+const CLAUDE_INSTALLER: &str = marv_web::claude_code::NAME;
+
+/// A newer Claude Code its package manager can install ([`claude_update`]), for the new chat's picker.
+#[tauri::command]
+fn claude_update_notice() -> Option<claude_update::Notice> {
+    claude_update::notice()
+}
+
 /// Git for Windows' winget package: Nebula's checkpoints, turns, worktrees and the Git tab all run `git`.
 const GIT_PACKAGE: &str = "Git.Git";
 
@@ -1678,6 +1700,26 @@ async fn install_package(id: String) -> Result<String, String> {
             .spawn()
             .map_err(|e| format!("Couldn't start the installer ({e})."))?;
         return Ok("Apple's developer tools installer is open: finish it, then restart Nebula.".into());
+    }
+    if !cfg!(windows) && id == CLAUDE_INSTALLER {
+        // The command its own page gives (https://claude.com/claude-code), run as the person.
+        let run = tokio::process::Command::from(marv_core::process::command("bash"))
+            .args(["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(std::time::Duration::from_secs(15 * 60), run)
+            .await
+            .map_err(|_| "Claude Code's installer took over 15 minutes, so it was stopped.")?
+            .map_err(|e| format!("Couldn't start Claude Code's installer ({e})."))?;
+        if out.status.success() && marv_web::claude_code::find_claude().is_some() {
+            applog::info("install", "Claude Code, from its own installer");
+            return Ok("Claude Code is installed.".into());
+        }
+        let said = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
+        let last = marv_core::printable(said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("no reason given")).to_string();
+        applog::warn("install", &format!("Claude Code (exit {:?}): {last}", out.status.code()));
+        return Err(format!("Claude Code's installer didn't finish: {last}"));
     }
     let offered = id == GIT_PACKAGE || marv_web::terminal_agents::AGENTS.iter().any(|a| a.winget == Some(id.as_str()));
     if !cfg!(windows) || !offered {
@@ -2136,7 +2178,7 @@ fn start_chat_terminal(
                 }
             }
         } else {
-            (String::new(), chat.terminal_started)
+            (chat.session_id.clone().filter(|_| agent.id == "codex").unwrap_or_default(), chat.terminal_started)
         };
         let _ = desktop.store.update_chat(id, |c| c.terminal_started = true);
         let events = marv_dir().join("terminals").join(format!("{id}.jsonl"));
@@ -2205,6 +2247,16 @@ fn start_chat_terminal(
             budget,
             turns: checkpoints::Recorder::new(id, &spec.root, desktop.store.data_dir(), now_ms).map(std::sync::Arc::new),
             delegations: app.state::<std::sync::Arc<delegates::Delegations>>().inner().clone(),
+            keep_session: {
+                let (app, chat, known) = (app.clone(), id.to_string(), std::sync::Mutex::new(chat.session_id.clone()));
+                Box::new(move |session| {
+                    let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+                    if known.as_deref() != Some(session.as_str()) {
+                        let _ = app.state::<Desktop>().store.update_chat(&chat, |c| c.session_id = Some(session.clone()));
+                        *known = Some(session);
+                    }
+                })
+            },
         });
         // Every agent is seen from its terminal's screen (its rules: working, needs you, idle) and output (working
         // while it draws, idle once quiet); Claude Code also says its turns, questions and cost through its hooks, and
@@ -5768,6 +5820,27 @@ pub fn run() {
                     tokio::time::sleep(KERNEL_TICK).await;
                 }
             });
+            // The plan's licence kept fresh: it was asked for only on some screens, so a paid plan could lapse to the
+            // free one in a window left open.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let ctx = handle.state::<Desktop>().plan_ctx();
+                    if plan::read_plan(&ctx.dir).is_some() {
+                        let _ = plan::status(&ctx, true).await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+                }
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                claude_update::run(|| {
+                    let on = handle.state::<Desktop>().store.settings().update_check != Some(false);
+                    update::enabled(on, |k| std::env::var(k).ok(), cfg!(debug_assertions))
+                })
+                .await
+            });
             // D13: chats a rule covers are on the mesh from the start, and as rules come and go.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -5954,6 +6027,7 @@ pub fn run() {
             update_available,
             update_check_on,
             set_update_check,
+            claude_update_notice,
             usage_ping,
             set_usage_ping,
             hang_reports,

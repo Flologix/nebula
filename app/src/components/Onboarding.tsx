@@ -13,7 +13,8 @@ const SUGGESTED = ["gemma4:12b", "qwen3:14b"];
 /**
  * First run, four steps, each with Back: a free account (asked here only), how Marv thinks (the Marv plan, OpenRouter in the cloud, Ollama on this machine, or a plan
  * you already pay for when this build offers it: the Z.ai GLM Coding Plan, Kimi Code, Sign in with ChatGPT), the first space's
- * folder, and the apps to connect (skippable). Each step shows only while it's needed.
+ * folder, and the apps to connect (skippable). Each step shows only while it's needed: with Claude Code or Codex already
+ * here, the second is passed over.
  */
 export function Onboarding({
   info,
@@ -37,6 +38,14 @@ export function Onboarding({
     } catch {}
     setSkipped(true);
   };
+  // Claude Code or Codex is here, with its own models and sign-in: nothing to choose first. Marv's own model can be set up
+  // from its menu or Settings, and the step is still there to go back to.
+  useEffect(() => {
+    if (again || info.ready || skipped) return;
+    desktop.terminalAgents().then((list) => {
+      if (list.some((a) => a.installed && (a.id === "claude-code" || a.id === "codex"))) skipBrain();
+    }, () => {});
+  }, []);
   const derived: Step = again
     ? "brain"
     : !info.signedIn && !info.accountAsked

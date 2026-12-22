@@ -390,6 +390,7 @@ impl Book {
             }
         }
         let after = self.snapshot()?;
+        restored(self, Some(after.clone()));
         self.keep(&now, &after, now_ms, now_ms, Some(format!("Restored to before turn {n}")))?;
         if !stuck.is_empty() {
             return Err(format!(
@@ -419,6 +420,19 @@ pub struct Recorder {
 enum Job {
     Began,
     Idle,
+}
+
+/// The folder as the chat's last restore left it, for its recorder: the next turn starts from there. It started from the
+/// turn before the restore, so it was shown the restore's changes as its own, and undoing it undid the restore. `set`
+/// keeps one; without it, the one kept is taken.
+fn restored(book: &Book, set: Option<Snapshot>) -> Option<Snapshot> {
+    static LAST: Mutex<Option<HashMap<(PathBuf, String), Snapshot>>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let (last, key) = (last.get_or_insert_with(HashMap::new), (book.top.clone(), book.chat.clone()));
+    match set {
+        Some(snapshot) => last.insert(key, snapshot),
+        None => last.remove(&key),
+    }
 }
 
 /// Each chat's lock, so two terminals of one chat (or a restore) never run git on its index at once.
@@ -451,6 +465,9 @@ impl Recorder {
             for job in inbox {
                 let lock = chat_lock(&book.chat);
                 let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(snapshot) = restored(&book, None) {
+                    last = Some(snapshot);
+                }
                 match job {
                     Job::Began => started = now(),
                     Job::Idle => match book.snapshot() {
@@ -576,6 +593,34 @@ mod tests {
         git(dir.path(), &["add", "."], None).unwrap();
         git(dir.path(), &["commit", "-q", "-m", "first"], None).unwrap();
         dir
+    }
+
+    /// The turn after a restore starts from the restored files: the restore isn't shown as its work, nor undone with it.
+    #[test]
+    fn the_turn_after_a_restore_starts_from_the_restored_files() {
+        let project = repo();
+        let data = tempfile::tempdir().unwrap();
+        let file = |text: &str| std::fs::write(project.path().join("a.txt"), text).unwrap();
+        let book = || book_for("r", project.path(), data.path()).unwrap();
+        let recorder = Recorder::new("r", project.path(), data.path(), || 7).unwrap();
+        recorder.wait_first();
+        let turn = |work: &dyn Fn(), kept: usize| {
+            recorder.began();
+            work();
+            recorder.idle();
+            for _ in 0..200 {
+                if book().turns().len() == kept {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("{kept} turns weren't kept: {:?}", book().turns());
+        };
+        turn(&|| file("two\n"), 1);
+        locked(&book(), |b| b.restore(1, 3)).unwrap();
+        turn(&|| std::fs::write(project.path().join("b.txt"), "b\n").unwrap(), 3);
+        let last = book().turns().into_iter().max_by_key(|t| t.n).unwrap();
+        assert_eq!(last.files, vec![("A".to_string(), "b.txt".to_string())]);
     }
 
     /// A turn's changes are kept with their own diff, the person's index and branch untouched; a turn that changed

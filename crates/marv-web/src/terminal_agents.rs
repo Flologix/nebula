@@ -541,6 +541,8 @@ impl Agent {
     pub fn session_args(&self, session: &str, again: bool) -> Vec<String> {
         match self.resume {
             Resume::ById { new, again: flag } => vec![if again { flag } else { new }.to_string(), session.to_string()],
+            // Codex says which conversation a chat is in ("the latest here" was another chat's, with two in a folder).
+            Resume::Latest(_) if again && self.id == "codex" && !session.is_empty() => vec!["resume".into(), session.into()],
             Resume::Latest(args) if again => args.iter().map(|a| a.to_string()).collect(),
             Resume::Latest(_) | Resume::Fresh => Vec::new(),
         }
@@ -1208,7 +1210,8 @@ mod tests {
         assert_eq!(claude.session_args("s1", true), ["--resume", "s1"]);
         let codex = find("codex").unwrap();
         assert!(codex.session_args("s1", false).is_empty(), "a new Codex session starts as it starts");
-        assert_eq!(codex.session_args("s1", true), ["resume", "--last"]);
+        assert_eq!(codex.session_args("019a", true), ["resume", "019a"], "the chat's own, as Codex said it");
+        assert_eq!(codex.session_args("", true), ["resume", "--last"], "a chat from before it was kept");
         assert_eq!(find(MARV).unwrap().session_args("x", true), ["--continue"]);
         assert!(find("antigravity").unwrap().session_args("x", true).is_empty());
         assert!(claude.takes_session_id() && !codex.takes_session_id());

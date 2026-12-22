@@ -131,6 +131,104 @@ fn commit_leftovers(wt: &ChatWorktree, title: &str) -> Result<(), String> {
     git(dir, &args).map(|_| ()).map_err(|e| format!("Couldn't commit its changes: {e}"))
 }
 
+/// Git repositories of their own inside the worktree (one an agent cloned or started there), but not ignored ones
+/// ([`keep_ignored`] has those). Git records such a folder as a bare commit id, so merging and then removing the
+/// worktree deleted everything in it.
+fn nested_repos(dir: &Path) -> Vec<String> {
+    let list = |args: &[&str]| git(dir, args).unwrap_or_default();
+    let (untracked, tracked) = (
+        list(&["-c", "core.quotePath=false", "ls-files", "-o", "--exclude-standard"]),
+        list(&["-c", "core.quotePath=false", "ls-files", "-s"]),
+    );
+    let links = tracked.lines().filter(|l| l.starts_with("160000 ")).filter_map(|l| l.split_once('\t')).map(|(_, p)| p);
+    untracked
+        .lines()
+        .filter(|l| l.ends_with('/'))
+        .chain(links)
+        .map(|p| p.trim_end_matches('/').to_string())
+        // A submodule's `.git` is a file: its repository is the project's.
+        .filter(|p| dir.join(p).join(".git").is_dir())
+        .collect()
+}
+
+/// Folders any build or install makes again: not worth keeping from a worktree that goes.
+const REMADE: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".venv",
+    "venv",
+    ".tox",
+    ".gradle",
+    "coverage",
+    ".DS_Store",
+];
+
+/// What git ignores in the worktree and only it has (a `.env` the agent changed, a local database), moved beside it
+/// before it goes: `git status` says nothing of such files, so a "clean" worktree took them along unsaid. `folder` is
+/// the chat's own folder in the project (its copied `.env` files, unchanged, aren't kept). Where they are now, for the
+/// person; None when there was nothing.
+fn keep_ignored(repo: &Path, wt: &ChatWorktree) -> Result<Option<String>, String> {
+    let dir = Path::new(top(wt));
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let ignored = git(dir, &["-c", "core.quotePath=false", "ls-files", "-o", "-i", "--exclude-standard", "--directory"])
+        .map_err(|e| format!("Couldn't list the files git ignores in it: {e}"))?;
+    let repo_top =
+        git(repo, &["rev-parse", "--show-toplevel"]).map(std::path::PathBuf::from).unwrap_or_else(|_| repo.to_path_buf());
+    let same = |rel: &str| match (std::fs::read(dir.join(rel)), std::fs::read(repo_top.join(rel))) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    let keep: Vec<&str> = ignored
+        .lines()
+        .map(|l| l.trim_end_matches('/'))
+        .filter(|l| !l.is_empty() && !l.split('/').any(|part| REMADE.contains(&part)) && !l.ends_with(".pyc"))
+        .filter(|l| dir.join(l).symlink_metadata().is_ok() && !same(l))
+        .collect();
+    // Git lists a folder of ignored files and the files in it: the folder moves whole.
+    let keep: Vec<&str> =
+        keep.iter().copied().filter(|l| !keep.iter().any(|other| l != other && Path::new(l).starts_with(other))).collect();
+    if keep.is_empty() {
+        return Ok(None);
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let aside = (0..100)
+        .map(|n| dir.with_file_name(if n == 0 { format!("{name}-ignored") } else { format!("{name}-ignored-{n}") }))
+        .find(|p| !p.exists())
+        .ok_or("There's no free name to keep its ignored files under.")?;
+    for rel in &keep {
+        let to = aside.join(rel);
+        to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(dir.join(rel), &to)).map_err(|e| {
+            format!("Couldn't keep {rel}, which git ignores ({e}): the worktree stays. What was moved is in {}.", aside.display())
+        })?;
+    }
+    let mut names = keep.iter().take(5).map(|k| marv_core::printable(k).to_string()).collect::<Vec<_>>().join(", ");
+    if keep.len() > 5 {
+        names.push_str(&format!(" and {} more", keep.len() - 5));
+    }
+    Ok(Some(format!("Files git ignores ({names}) were kept in {}.", aside.display())))
+}
+
+/// A project folder was renamed or moved to `repo`: its chats' worktrees are pointed at it again (each one's `.git`
+/// file names the repository by its full path, so every git command in them failed).
+pub fn repair(repo: &Path) -> Result<(), String> {
+    git(repo, &["worktree", "repair"]).map(|_| ())
+}
+
 /// Takes the worktree and its branch away (the worktree's folder, then the branch; git forgets it). Err, saying what is
 /// left, when either couldn't go: Merge and Discard must not say they're done while the work is still there.
 pub fn remove(repo: &Path, wt: &ChatWorktree) -> Result<(), String> {
@@ -169,6 +267,8 @@ pub fn remove(repo: &Path, wt: &ChatWorktree) -> Result<(), String> {
 pub enum Cleanup {
     /// Nothing in it that the folder's branch lacks: the worktree and branch are gone.
     Removed,
+    /// Gone too, but the files only it had that git ignores were kept: where.
+    RemovedKeeping(String),
     /// Kept, for this reason (work only the worktree has, or git couldn't say): the person's to merge or discard.
     Kept(String),
 }
@@ -223,9 +323,13 @@ pub fn remove_if_clean(repo: &Path, wt: &ChatWorktree) -> Cleanup {
             return Cleanup::Kept(format!("Branch {} and its worktree are kept: couldn't count its commits ({e}).", wt.branch));
         }
     };
+    if let Some(nested) = nested_repos(Path::new(top(wt))).first() {
+        return kept(format!("{nested} in it is a git repository of its own"));
+    }
     match (commits, status.uncommitted) {
-        (0, 0) => match remove(repo, wt) {
-            Ok(()) => Cleanup::Removed,
+        (0, 0) => match keep_ignored(repo, wt).and_then(|note| remove(repo, wt).map(|()| note)) {
+            Ok(None) => Cleanup::Removed,
+            Ok(Some(note)) => Cleanup::RemovedKeeping(note),
             Err(e) => Cleanup::Kept(format!("Branch {} is kept: {e}", wt.branch)),
         },
         (c, 0) => kept(format!("{c} commit{} not merged into any other branch yet", if c == 1 { "" } else { "s" })),
@@ -262,6 +366,12 @@ pub fn merge(repo: &Path, wt: &ChatWorktree, title: &str) -> Result<String, Stri
                 wt.branch, wt.branch
             ));
         }
+        if let Some(nested) = nested_repos(Path::new(top(wt))).first() {
+            return Err(format!(
+                "{nested} in the worktree is a git repository of its own, which a merge would leave behind and lose. Nothing was merged or removed: move it out of {}, or delete its .git folder to merge its files, then merge.",
+                top(wt)
+            ));
+        }
         commit_leftovers(wt, title)?;
     }
     let commits: usize = git(repo, &["rev-list", "--count", &format!("{into}..{}", wt.branch)])
@@ -291,12 +401,15 @@ pub fn merge(repo: &Path, wt: &ChatWorktree, title: &str) -> Result<String, Stri
             });
         }
     }
-    remove(repo, wt).map_err(|e| format!("The work is merged into {into}, but {e}"))?;
-    Ok(match commits {
+    let note = keep_ignored(repo, wt)
+        .and_then(|note| remove(repo, wt).map(|()| note))
+        .map_err(|e| format!("The work is merged into {into}, but {e}"))?;
+    let said = match commits {
         0 => format!("{} had nothing new for {into}: its worktree and branch are removed.", wt.branch),
         1 => format!("Merged 1 commit from {} into {into}.", wt.branch),
         n => format!("Merged {n} commits from {} into {into}.", wt.branch),
-    })
+    };
+    Ok(note.map_or(said.clone(), |note| format!("{said} {note}")))
 }
 
 /// The folder's `.env` files git doesn't track (`.env`, `.env.local`…), copied into a new worktree's folder `into`
@@ -402,6 +515,62 @@ mod tests {
         assert_eq!(remove_if_clean(&repo, &wt), Cleanup::Removed, "merged and clean");
         assert!(!dir.exists(), "its worktree is removed");
         assert!(git(&repo, &["rev-parse", "--verify", "marv/task-1a2b"]).is_err(), "its branch is removed");
+    }
+
+    /// A repository an agent cloned into its worktree isn't merged as a bare commit id and deleted: the merge is refused.
+    #[test]
+    fn a_repository_inside_the_worktree_is_never_lost() {
+        let (_tmp, repo, wt) = repo_and_worktree("wt-nested");
+        let inner = Path::new(&wt.dir).join("lib");
+        std::fs::create_dir_all(&inner).unwrap();
+        run(&inner, &["init", "-q"]);
+        std::fs::write(inner.join("work.txt"), "w\n").unwrap();
+        run(&inner, &["add", "."]);
+        run(&inner, &["commit", "-qm", "inner"]);
+        assert!(merge(&repo, &wt, "t").unwrap_err().contains("lib"), "untracked");
+        // Its agent committed it as a link itself.
+        run(Path::new(&wt.dir), &["add", "-A"]);
+        run(Path::new(&wt.dir), &["commit", "-qm", "link"]);
+        assert!(merge(&repo, &wt, "t").unwrap_err().contains("lib"), "committed");
+        run(&repo, &["branch", "other", "marv/task-1a2b"]);
+        assert!(matches!(remove_if_clean(&repo, &wt), Cleanup::Kept(why) if why.contains("lib")));
+        assert!(inner.join("work.txt").exists());
+    }
+
+    /// What git ignores and only the worktree has is kept beside it; what a build makes again, and an unchanged copy of
+    /// the folder's `.env`, aren't.
+    #[test]
+    fn ignored_files_only_the_worktree_has_are_kept() {
+        let (_tmp, repo, wt) = repo_and_worktree("wt-ignored");
+        std::fs::write(repo.join(".gitignore"), ".env*\n*.db\nnode_modules/\n").unwrap();
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "-qm", "ignore"]);
+        let dir = Path::new(&wt.dir);
+        run(dir, &["merge", "-q", "main"]);
+        std::fs::write(repo.join(".env"), "A=1\n").unwrap();
+        std::fs::write(dir.join(".env"), "A=1\n").unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+        std::fs::write(dir.join("node_modules/x/i.js"), "x").unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/app.db"), "rows").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let said = merge(&repo, &wt, "t").unwrap();
+        assert!(said.contains("Merged 1 commit") && said.contains("(data)") && !said.contains("node_modules"), "{said}");
+        assert!(!dir.exists());
+        let kept = dir.with_file_name("wt-ignored");
+        assert_eq!(std::fs::read_to_string(kept.join("data/app.db")).unwrap(), "rows");
+        assert!(!kept.join(".env").exists() && !kept.join("node_modules").exists());
+    }
+
+    /// A renamed project's worktrees work again.
+    #[test]
+    fn a_renamed_folders_worktrees_are_repaired() {
+        let (_tmp, repo, wt) = repo_and_worktree("wt-renamed");
+        let moved = repo.with_file_name("moved");
+        std::fs::rename(&repo, &moved).unwrap();
+        assert!(git(Path::new(&wt.dir), &["status"]).is_err());
+        repair(&moved).unwrap();
+        assert!(git(Path::new(&wt.dir), &["status"]).is_ok());
     }
 
     /// A chat whose folder is gone still goes: its worktree is left alone, and the note says the folder is gone.
