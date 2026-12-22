@@ -479,8 +479,9 @@ export interface TerminalAgent {
   name: string;
   installed: boolean;
   install: string;
-  /** Its winget package, on Windows only: the new chat's picker offers Install for it. */
-  winget: string | null;
+  /** What Install in the new chat's picker asks for (`installPackage`): its winget package on Windows, Claude Code's own
+   * installer elsewhere; null when Nebula doesn't install it. */
+  package: string | null;
   /** One Nebula knows, one the person added (Settings > Agents), or their shell (a plain terminal). */
   kind: "known" | "own" | "shell";
 }
@@ -774,6 +775,8 @@ export const desktop = {
   harnesses: () => invoke<HarnessInfo[]>("harnesses"),
   /** Every coding agent a chat's terminal can run (Marv, Claude Code, Codex, OpenCode…), installed or not. */
   // Each list's names are remembered for `harnessTitle`: a chat run by your own agent shows its name, not its id.
+  /** A newer Claude Code that its package manager can install, with the command; null when it's current. */
+  claudeUpdate: () => invoke<{ installed: string; latest: string; command: string } | null>("claude_update_notice"),
   terminalAgents: () => invoke<TerminalAgent[]>("terminal_agents").then(named),
   ownAgents: () => invoke<OwnAgent[]>("own_agents").then(named),
   addOwnAgent: (name: string, command: string, resume: string) => invoke<OwnAgent[]>("add_own_agent", { name, command, resume }).then(named),

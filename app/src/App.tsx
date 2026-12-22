@@ -425,12 +425,14 @@ function Desktop() {
   const picked = roles.find((r) => r.name === draftRole);
   // The coding agents a new chat can run in its terminal (Marv, Claude Code, Codex, OpenCode…), installed or not.
   const [agents, setAgents] = useState<TerminalAgent[]>([]);
+  const [claudeUpdate, setClaudeUpdate] = useState<{ installed: string; latest: string; command: string } | null>(null);
   // Bumped when Install has put a new agent here: the list is asked for again.
   const [agentsFound, setAgentsFound] = useState(0);
   useEffect(() => {
     if (chatId || !isDesktop) return;
     let alive = true;
     desktop.terminalAgents().then((list) => alive && setAgents(list), () => alive && setAgents([]));
+    desktop.claudeUpdate().then((update) => alive && setClaudeUpdate(update), () => {});
     return () => {
       alive = false;
     };
@@ -439,11 +441,11 @@ function Desktop() {
   const [installing, setInstalling] = useState<string | null>(null);
   const [installNote, setInstallNote] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   async function installAgent(agent: TerminalAgent) {
-    if (!agent.winget || installing) return;
+    if (!agent.package || installing) return;
     setInstalling(agent.id);
     setInstallNote(null);
     try {
-      await desktop.installPackage(agent.winget);
+      await desktop.installPackage(agent.package);
       setInstallNote({ text: `${agent.name} is installed. Sign in once in its chat, as it asks.`, tone: "info" });
       setAgentsFound((n) => n + 1);
     } catch (e) {
@@ -515,8 +517,9 @@ function Desktop() {
   // the agent you started last is marked instead.
   const lastAgent = stored<string | null>("marv-last-agent", null);
   const installedAgents = agents.filter((a) => a.installed);
-  // Not here yet but one click away (winget, on Windows).
-  const installableAgents = agents.filter((a) => !a.installed && a.winget);
+  // Not here yet but one click away (winget on Windows, Claude Code's own installer elsewhere), and the rest, by name.
+  const installableAgents = agents.filter((a) => !a.installed && a.package);
+  const otherAgents = agents.filter((a) => !a.installed && !a.package && a.kind === "known");
   const agentPick = (
     <div className="agent-start">
       <span className="agent-start-label">Start a chat with</span>
@@ -533,7 +536,7 @@ function Desktop() {
             className="agent-tile install"
             disabled={!!installing}
             onClick={() => void installAgent(a)}
-            title={`Install ${a.name} with winget, from its publisher (${a.install})`}
+            title={`Install ${a.name} from its publisher (${a.install})`}
           >
             <Icon name="plus" size={14} />
             <span className="agent-tile-name">{installing === a.id ? `Installing ${a.name}…` : `Install ${a.name}`}</span>
@@ -541,6 +544,23 @@ function Desktop() {
         ))}
       </div>
       {installNote && <p className={`notice ${installNote.tone}`}>{installNote.text}</p>}
+      {claudeUpdate && (
+        <p className="notice info">
+          Claude Code {claudeUpdate.latest} is out, with its newest models (you have {claudeUpdate.installed}). Update it in a terminal: <code>{claudeUpdate.command}</code>
+        </p>
+      )}
+      {otherAgents.length > 0 && (
+        <p className="role-about">
+          Also works with{" "}
+          {otherAgents.map((a, i) => (
+            <span key={a.id}>
+              {i > 0 && ", "}
+              <button className="link" onClick={() => void desktop.openUrl(a.install)}>{a.name}</button>
+            </span>
+          ))}
+          . Installed one? <button className="link" onClick={() => setAgentsFound((n) => n + 1)}>Check again</button>
+        </p>
+      )}
       <p className="role-about">
         {!atHomeDraft
           ? info.sandbox

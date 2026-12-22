@@ -148,15 +148,25 @@ pub fn marv_conversation(text: &str) -> Vec<Said> {
         .collect()
 }
 
-/// The newest Codex rollout started in `dir` (Codex continues "the latest in this folder").
-fn codex_rollout(home: &Path, dir: &Path) -> Option<PathBuf> {
+/// The chat's own Codex rollout (`session`: its thread, which its file's name ends with), else the newest one started in
+/// `dir`.
+fn codex_rollout(home: &Path, dir: &Path, session: Option<&str>) -> Option<PathBuf> {
     let root = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex")).join("sessions");
     let mut files = Vec::new();
     collect(&root, 4, &mut files);
     files.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    let own = session.map(|s| format!("-{s}.jsonl"));
+    if let Some((_, own)) =
+        files.iter().find(|(_, p)| own.as_ref().is_some_and(|own| p.to_string_lossy().ends_with(own.as_str())))
+    {
+        return Some(own.clone());
+    }
     let want = dir.display().to_string();
     files.into_iter().map(|(_, p)| p).find(|p| {
-        let first = std::fs::read_to_string(p).ok().and_then(|t| t.lines().next().map(str::to_string)).unwrap_or_default();
+        use std::io::BufRead;
+        // Its first line only: these files grow to many megabytes.
+        let mut first = String::new();
+        let _ = std::fs::File::open(p).map(|f| std::io::BufReader::new(f).read_line(&mut first));
         serde_json::from_str::<serde_json::Value>(&first).is_ok_and(|v| v["payload"]["cwd"].as_str() == Some(want.as_str()))
     })
 }
@@ -230,7 +240,7 @@ pub fn conversation(agent: &str, session: Option<&str>, dir: &Path, home: &Path,
                 .find(|p| p.is_file())?;
             Some(claude_conversation(&read(&file)?))
         }
-        "codex" => Some(codex_conversation(&read(&codex_rollout(home, dir)?)?)),
+        "codex" => Some(codex_conversation(&read(&codex_rollout(home, dir, session)?)?)),
         "opencode" => opencode_conversation(home, dir).ok(),
         _ => None,
     }

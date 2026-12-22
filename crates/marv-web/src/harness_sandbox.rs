@@ -162,6 +162,20 @@ fn worktree_git(root: &Path) -> Option<PathBuf> {
     out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_dir())
 }
 
+/// Where the agent's program `bin` is mounted: its own path, or what it leads to when it's a symlink the sandbox shows
+/// anyway (an npm agent in `/usr/local/bin`). bwrap refuses to mount on a symlink ("Can't mount on symlink
+/// destination", 0.12 and later), so every such agent exited at its start. A symlink in a place the sandbox empties
+/// (the home: `~/.local/bin/claude`; `/tmp`, `/run`) isn't there to lead anywhere, so what it leads to is mounted at its
+/// own path, as before.
+fn shown_program(bin: &Path, home: &Path, plan: &Plan) -> PathBuf {
+    let link = std::fs::symlink_metadata(bin).is_ok_and(|m| m.file_type().is_symlink());
+    let emptied = [Path::new("/tmp"), Path::new("/run"), home].into_iter().chain(plan.other_home.as_deref());
+    if !link || emptied.into_iter().any(|dir| bin.starts_with(dir)) {
+        return bin.to_path_buf();
+    }
+    std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf())
+}
+
 /// The plan for Claude Code in `root` with `home` the home folder it hides: `claude` the binary to show, `config` its
 /// config paths ([`config_paths`]), `mesh` the chat's MCP socket and the helper to show with it.
 pub fn plan(home: &Path, root: &Path, claude: &Path, config: &[PathBuf], mesh: Option<(&Path, &Path)>) -> Plan {
@@ -177,13 +191,18 @@ pub fn plan(home: &Path, root: &Path, claude: &Path, config: &[PathBuf], mesh: O
     plan.path = sandbox_path(&plan.path, home, &mise_bin_paths(root));
     plan.mesh_socket = None;
     plan.scratch = None;
-    plan.binds.push(Bind { source: claude.to_path_buf(), dest: claude.to_path_buf(), writable: false });
+    let program = shown_program(claude, home, &plan);
+    plan.binds.push(Bind { source: program.clone(), dest: program, writable: false });
     // A Home chat: the home writable to it, its private entries still masked and Marv's own folders still hidden, so
     // its edits work (each one asked: its cards there are yes-or-no, `claude_code::home_card`); its own config is shown
     // again over the masks (`~/.claude` is one).
     let home_chat = marv_sandbox::home_project(root, home);
     plan.home_writable = home_chat;
     for path in config {
+        // In a Home chat the home itself is there, links and all: a `~/.claude` that is one (dotfiles kept elsewhere) is
+        // mounted where it leads, since bwrap mounts on no symlink.
+        let real = std::fs::canonicalize(path).ok().filter(|_| home_chat && path.is_symlink());
+        let path = real.as_ref().unwrap_or(path);
         let bind = Bind { source: path.clone(), dest: path.clone(), writable: true };
         if home_chat { plan.over_masks.push(bind) } else { plan.binds.push(bind) }
     }

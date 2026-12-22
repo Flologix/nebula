@@ -28,8 +28,11 @@ pub enum Event {
     TurnStart,
     /// Its turn ended; where its transcript is (Claude Code's `Stop` hook says), for its reply.
     TurnEnd(Option<PathBuf>),
-    /// Its turn ended with this reply (Codex's `notify`: `agent-turn-complete`, its `last-assistant-message`).
-    TurnDone(Option<String>),
+    /// Its turn ended with this reply, in this thread (Codex's `notify`: `agent-turn-complete`, its
+    /// `last-assistant-message` and `thread-id`).
+    TurnDone(Option<String>, Option<String>),
+    /// It has sat at its prompt for a while (Claude Code's `idle_prompt`): no turn is running.
+    AtPrompt,
     NeedsYou,
     /// The session's cost so far (the status line's).
     Cost(f64),
@@ -38,13 +41,16 @@ pub enum Event {
 pub fn parse(line: &str) -> Option<Event> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v["type"] == "agent-turn-complete" {
-        return Some(Event::TurnDone(v["last-assistant-message"].as_str().map(str::to_string).filter(|r| !r.trim().is_empty())));
+        let text = |key: &str| v[key].as_str().map(str::to_string).filter(|r| !r.trim().is_empty());
+        // Only an id's own letters: it goes on Codex's command line.
+        let thread = text("thread-id").filter(|t| t.len() <= 64 && t.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+        return Some(Event::TurnDone(text("last-assistant-message"), thread.filter(|t| !t.starts_with('-'))));
     }
     match v["hook_event_name"].as_str() {
         Some("UserPromptSubmit") => Some(Event::TurnStart),
         Some("Stop") => Some(Event::TurnEnd(v["transcript_path"].as_str().map(PathBuf::from))),
-        // Its "waiting for your input" after a while at its prompt (`idle_prompt`) asks nothing: the turn is over.
-        Some("Notification") if v["notification_type"] == "idle_prompt" => None,
+        // Its "waiting for your input" after a while at its prompt asks nothing: the turn is over.
+        Some("Notification") if v["notification_type"] == "idle_prompt" => Some(Event::AtPrompt),
         Some("Notification") => Some(Event::NeedsYou),
         Some(_) => None,
         None => v["cost"]["total_cost_usd"].as_f64().filter(|c| c.is_finite() && *c >= 0.0).map(Event::Cost),
@@ -113,6 +119,8 @@ pub trait Sink: Send + Sync + 'static {
     fn state(&self, state: AgentState);
     /// Its turn's reply, when its agent says where to read it.
     fn reply(&self, _text: String) {}
+    /// The conversation it's in, to continue the chat's own next time (Codex says it at each turn's end).
+    fn session(&self, _id: String) {}
     fn begin(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
     fn charge(&self, cost: f64);
     fn end(&self);
@@ -140,6 +148,8 @@ pub async fn watch(path: PathBuf, stop: Arc<AtomicBool>, sink: Arc<dyn Sink>, ou
     let mut tail = Tail { path: path.clone(), at: 0, partial: String::new() };
     let mut costs = Costs::default();
     let mut open = false;
+    // A turn started and its end wasn't told yet.
+    let mut running = false;
     let mut settling: Option<Instant> = None;
     loop {
         let stopping = stop.load(Ordering::SeqCst);
@@ -147,6 +157,7 @@ pub async fn watch(path: PathBuf, stop: Arc<AtomicBool>, sink: Arc<dyn Sink>, ou
             match event {
                 Event::TurnStart => {
                     turn(true);
+                    running = true;
                     if open {
                         sink.end();
                     }
@@ -155,8 +166,18 @@ pub async fn watch(path: PathBuf, stop: Arc<AtomicBool>, sink: Arc<dyn Sink>, ou
                     (open, settling) = (true, None);
                 }
                 Event::NeedsYou => say(AgentState::Waiting),
+                // A turn the person stopped (Esc), or that failed, runs no `Stop` hook: the chat stayed "working" for
+                // good, and its mail and tasks waited with it.
+                Event::AtPrompt if running => {
+                    turn(false);
+                    running = false;
+                    say(AgentState::Idle);
+                    settling = Some(Instant::now());
+                }
+                Event::AtPrompt => {}
                 Event::TurnEnd(transcript) => {
                     turn(false);
+                    running = false;
                     if let Some(reply) = transcript.as_deref().and_then(last_reply) {
                         sink.reply(reply);
                     }
@@ -164,8 +185,12 @@ pub async fn watch(path: PathBuf, stop: Arc<AtomicBool>, sink: Arc<dyn Sink>, ou
                     sink.finished();
                     settling = Some(Instant::now());
                 }
-                Event::TurnDone(reply) => {
+                Event::TurnDone(reply, thread) => {
                     turn(false);
+                    running = false;
+                    if let Some(thread) = thread {
+                        sink.session(thread);
+                    }
                     if let Some(reply) = reply {
                         sink.reply(reply);
                     }
@@ -287,9 +312,14 @@ pub struct ChatSink {
     pub turns: Option<Arc<crate::checkpoints::Recorder>>,
     /// Delegates' turns, for the chat that asked ([`crate::delegates`]).
     pub delegations: Arc<crate::delegates::Delegations>,
+    /// Keeps the conversation the chat is in, for its next start.
+    pub keep_session: Box<dyn Fn(String) + Send + Sync>,
 }
 
 impl Sink for ChatSink {
+    fn session(&self, id: String) {
+        (self.keep_session)(id);
+    }
     fn state(&self, state: AgentState) {
         self.chats.terminal_state(&self.id, state);
         self.delegations.state(&self.id, state);
@@ -362,16 +392,21 @@ mod tests {
         assert_eq!(parse("not json"), None);
         // Claude Code at its prompt a while isn't asking anything; a permission prompt is.
         let idle = r#"{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"Claude is waiting for your input"}"#;
-        assert_eq!(parse(idle), None);
+        assert_eq!(parse(idle), Some(Event::AtPrompt));
         assert_eq!(parse(r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#), Some(Event::NeedsYou));
     }
 
     /// Codex's `notify` line (`agent-turn-complete`): its turn's end, with its last reply (an empty one is none).
     #[test]
     fn a_codex_turns_end_and_reply_are_read() {
-        let line = r#"{"type":"agent-turn-complete","thread-id":"t","turn-id":"u","cwd":"/w","client":"codex-tui","input-messages":["hi"],"last-assistant-message":"Done: codex.txt"}"#;
-        assert_eq!(parse(line), Some(Event::TurnDone(Some("Done: codex.txt".into()))));
-        assert_eq!(parse(r#"{"type":"agent-turn-complete","last-assistant-message":" "}"#), Some(Event::TurnDone(None)));
+        let line = r#"{"type":"agent-turn-complete","thread-id":"019a-7b","turn-id":"u","cwd":"/w","client":"codex-tui","input-messages":["hi"],"last-assistant-message":"Done: codex.txt"}"#;
+        assert_eq!(parse(line), Some(Event::TurnDone(Some("Done: codex.txt".into()), Some("019a-7b".into()))));
+        assert_eq!(parse(r#"{"type":"agent-turn-complete","last-assistant-message":" "}"#), Some(Event::TurnDone(None, None)));
+        // What isn't an id never reaches Codex's command line.
+        for odd in ["--yolo", "-1", "a b"] {
+            let line = serde_json::json!({"type": "agent-turn-complete", "thread-id": odd}).to_string();
+            assert_eq!(parse(&line), Some(Event::TurnDone(None, None)), "{odd}");
+        }
     }
 
     #[test]
@@ -436,6 +471,25 @@ mod tests {
             ["Busy", "begin", "charge 0.25", "Waiting", "charge 0.15", "Idle", "charge 0.10", "end"]
         );
         assert!(!path.exists(), "the events file goes with the terminal");
+    }
+
+    /// A turn stopped with Esc runs no `Stop` hook: Claude Code sitting at its prompt ends it. After a turn that ended
+    /// itself, the same word changes nothing.
+    #[tokio::test]
+    async fn a_stopped_turn_ends_when_claude_is_back_at_its_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let prompt = r#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#;
+        let start = r#"{"hook_event_name":"UserPromptSubmit"}"#;
+        let lines = [start, prompt, r#"{"cost":{"total_cost_usd":1.0}}"#, prompt, start, r#"{"hook_event_name":"Stop"}"#, prompt];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let (seen, output, stop) = (Arc::new(Seen::default()), Arc::new(Output::default()), Arc::new(AtomicBool::new(false)));
+        let task = tokio::spawn(watch(path, stop.clone(), seen.clone(), Some(output.clone())));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!output.hooks().turn);
+        stop.store(true, Ordering::SeqCst);
+        task.await.unwrap();
+        assert_eq!(*seen.0.lock().unwrap(), ["Busy", "begin", "Idle", "end", "Busy", "begin", "Idle", "end"]);
     }
 
     /// What the hooks say reaches the terminal's screen reader too (so the screen holds back: the hooks win), and
