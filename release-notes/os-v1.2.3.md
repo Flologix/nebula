@@ -16,7 +16,7 @@ Claude Code stays on its latest release, with its new models, and work in chats 
 - A Claude Code turn stopped with Esc no longer stays "working" (it clears after about a minute).
 - Two Codex chats in one folder each continue their own conversation.
 - Renaming a project's folder keeps its worktrees working.
-- A paid plan stays recognised while Nebula is left open.
+- A paid subscription stays recognised while Nebula is left open.
 - Agents behind a symlink start in the sandbox.
 
 ### Easier to start
