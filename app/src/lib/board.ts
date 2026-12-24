@@ -12,6 +12,7 @@ export interface ApprovalCard {
   command?: string;
   text?: string;
   agent?: string;
+  tool?: string;
   scope?: string;
   once?: boolean;
 }

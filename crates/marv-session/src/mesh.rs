@@ -1140,6 +1140,22 @@ pub fn harness_inbox(mesh: &Switchboard) -> Option<String> {
     inbox_note_turn(mesh, &parent_id(), &TaintState::new(), &RadioRead::Skip, &turn)
 }
 
+/// Drops the wires the person approved by hand between this Marv's main agent and Marv `other`'s, both ways: a rule
+/// they made now covers the pair, and its wires take over at the next message (which asks the rule, or the person if
+/// it's gone). Left in place, the old wire would go on admitting messages that wait for a click each time. It only ever
+/// takes a permission away; mail already here stays unread.
+pub fn drop_hand_wires(mesh: &Switchboard, other: &str) {
+    let inbox = ReceptacleName::inbox(&parent_id());
+    let sends = (Some(parent_id()), ReceptacleName::new(format!("peer.{other}.{inbox}")).ok());
+    let receives = (PlugId::new(format!("peer-{other}")).ok(), Some(inbox));
+    for (from, to) in [sends, receives] {
+        let (Some(from), Some(to)) = (from, to) else { continue };
+        if mesh.authorize(&from, &to, WireMode::Send).is_ok_and(|w| !w.grant.local.is_policy()) {
+            mesh.unwire(&from, &to, WireMode::Send);
+        }
+    }
+}
+
 /// The harness plan, phase 3: registers `hop` as the harness chat's main plug's turn hop, so what it sends carries a
 /// hop and Marv's reports from it are stamped (`crate::task_report::send_report`). No taint is ever watched on it, so
 /// its mail stays unclean ([`marv_mesh::hop::TurnHop::clean`]).

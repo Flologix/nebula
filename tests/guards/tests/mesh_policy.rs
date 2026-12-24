@@ -720,8 +720,8 @@ fn now_ms() -> u64 {
 
 /// **Only the person's own tools make a rule** (§6.4: a model, a mesh message, yolo or a project's config can't make
 /// or widen one). A rule is a `marv_kernel::NewRule` written to the user's own file; outside marv-kernel, product code
-/// builds one in exactly three places: the desktop's Mesh panel, New team and a wire prompt's "Always between these
-/// chats" (`allow_folder`/`start_team`/`allow_chat_pair`, Tauri commands the page calls on the person's click), `marv mesh allow` (written only after a y at a terminal,
+/// builds one in exactly three places: the desktop's Mesh panel, New team and the Allow of a wire prompt between two of the
+/// person's chats (`allow_folder`/`start_team`/`allow_chat_pair`, Tauri commands the page calls on the person's click), `marv mesh allow` (written only after a y at a terminal,
 /// `mesh_cmd::allow_with`, tested there) and `marv team start` (the same y, `team_cmd::start_with`, tested there). No tool, no mesh or radio handler, no config loader builds one, and the rules file lives in the config
 /// folder every sandbox hides.
 ///
@@ -1105,6 +1105,77 @@ async fn a_chat_pairs_rule_covers_only_that_pair_asks_nothing_and_wakes_on_the_t
     marv_tools::run_tool(&send, &ctx, &tools).await;
     assert!(!gamma.person.requests().is_empty(), "outside the pair, the wire prompt asks");
     assert!(beta.mesh.drain_inbox(&parent_id()).is_empty(), "gamma's no: nothing reached beta");
+}
+
+/// **A pair's rule takes over from a wire approved by hand, and nothing else does.** Alpha and beta were wired by their
+/// person's yes, so beta's mail waits for a click each time. Once the pair's rule is made, `drop_hand_wires` at both ends
+/// only takes the old wires away: without a rule the next send asks again (and a no sends nothing), and with one it goes
+/// over the rule's wire and wakes beta, both ways. A wire the rule issued stays.
+///
+/// Proven: made `drop_hand_wires` do nothing → beta's mail still didn't wake it.
+#[tokio::test]
+async fn a_pairs_rule_takes_over_from_a_wire_approved_by_hand() {
+    use marv_session::config::MeshWake;
+    use marv_session::mesh::{drop_hand_wires, wake_check_as};
+
+    let home = TempDir::new("takeover-home");
+    let doors = TempDir::new("takeover");
+    let dir = doors.path().join("mesh");
+    let (a, b) = ("aaaaaaaa-0001", "bbbbbbbb-0002");
+    let alpha = marv_as("alpha", &dir, &home.path().join("api"), Some(a), Decision::No);
+    let beta = marv_as("beta", &dir, &home.path().join("web"), Some(b), Decision::Yes);
+    let to = |name: &str| ReceptacleName::new(format!("peer.{name}.agent.parent.inbox")).unwrap();
+    let store = marv_kernel::PolicyStore::new(&home.path().join(".marv"), home.path()).unwrap();
+    for m in [&alpha, &beta] {
+        m.mesh.set_rules(Arc::new(marv_kernel::FileRules::new(store.clone())));
+    }
+    alpha.mesh.lookup(&to("beta")).await.unwrap();
+    let request = WireRequest { from: parent_id(), to: to("beta"), mode: WireMode::Send, asked_by: parent_id() };
+    alpha.mesh.grant(request, Approver::Tui).await.unwrap();
+    async fn send(from: &Marv, to: &str) {
+        let plug = from.mesh.plug(parent_id()).unwrap();
+        let tools = mesh_tools(&plug, &from.mesh, &from.person);
+        let mut ctx = marv_tools::ToolContext::new(std::env::temp_dir());
+        ctx.approver = Some(from.person.clone());
+        let to = format!("peer.{to}.agent.parent.inbox");
+        marv_tools::run_tool(&mesh_call("mesh_send", serde_json::json!({"receptacle": to, "text": "hi"})), &ctx, &tools).await;
+    }
+    let wakes = |m: &Marv| wake_check_as(&m.mesh, &mut WakeLimit::default(), now_ms(), MeshWake::Rules).wake.is_some();
+    alpha.mesh.deliver(&parent_id(), to("beta").as_str(), WireMode::Send, serde_json::json!({"text": "hi"})).await.unwrap();
+    assert!(!wakes(&beta), "approved by hand: it waits");
+    assert_eq!(beta.mesh.drain_inbox(&parent_id()).len(), 1);
+
+    let forget = || (drop_hand_wires(&alpha.mesh, "beta"), drop_hand_wires(&beta.mesh, "alpha"));
+    forget();
+    send(&alpha, "beta").await;
+    assert_eq!(alpha.person.requests().len(), 1, "no rule: asked again");
+    assert!(beta.mesh.drain_inbox(&parent_id()).is_empty(), "and their no sends nothing");
+
+    let chat = |id: &str| marv_kernel::Subject::Agent(marv_kernel::AgentId::new(id).unwrap());
+    let rule = marv_kernel::NewRule {
+        from: chat(a),
+        to: chat(b),
+        mode: marv_kernel::Mode::Send,
+        mutual: true,
+        expires_at_ms: None,
+        by: marv_kernel::RuleBy::Desktop,
+        created_at_ms: 1,
+        label: "api and web message each other".into(),
+    };
+    store.add(rule).await.unwrap();
+    let asked = beta.person.requests().len();
+    for _ in 0..2 {
+        send(&alpha, "beta").await;
+        assert!(wakes(&beta), "the rule's wire wakes it");
+        assert_eq!(beta.mesh.drain_inbox(&parent_id()).len(), 1);
+        send(&beta, "alpha").await;
+        assert!(wakes(&alpha), "and its answer wakes the first");
+        assert_eq!(alpha.mesh.drain_inbox(&parent_id()).len(), 1);
+        // A wire of the rule's own isn't one approved by hand.
+        forget();
+        assert!(alpha.mesh.authorize(&parent_id(), &to("beta"), WireMode::Send).is_ok());
+    }
+    assert_eq!((alpha.person.requests().len(), beta.person.requests().len()), (1, asked), "nobody was asked again");
 }
 
 /// **`mesh_list` says which Marvs a rule covers, and saying so grants nothing** (runtime-kernel live UX). An agent

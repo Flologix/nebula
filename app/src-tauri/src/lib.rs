@@ -4207,46 +4207,74 @@ async fn make_rules_between(
     Ok(ids)
 }
 
-/// The person's "Always between these chats" on a chat's wire prompt (a `mesh_send` to another desktop chat with no
-/// wire yet): chat `id` and the chat whose main inbox is `to` (`peer.<mesh name>.agent.parent.inbox`) message each
-/// other without asking, both ways, until revoked (Teams › Advanced). One chat at each end, never a folder, so it
-/// covers nobody else. Made only here, from that click, before the card answers yes: the session then finds the rule
-/// and the wire is the rule's (it wakes the other chat, with the team wake budget a chat pair gets).
-#[tauri::command]
-async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) -> Result<(), String> {
+/// The chat of the person's whose main inbox is `to` (`peer.<mesh name>.agent.parent.inbox`), when chat `id` can be
+/// paired with it ([`allow_chat_pair`]).
+fn pair_of(desktop: &Desktop, id: &str, to: &str) -> Result<(String, String), String> {
     let name = to
         .strip_prefix("peer.")
         .and_then(|rest| rest.strip_suffix(".agent.parent.inbox"))
         .ok_or("Only a message to another chat can be allowed always.")?;
-    let names = chat_names(&desktop);
-    let other = names
-        .iter()
+    let other = chat_names(desktop)
+        .into_iter()
         .find(|(_, n)| n == name)
-        .map(|(cid, _)| cid.clone())
+        .map(|(cid, _)| cid)
         .ok_or("That chat isn't one of yours on this computer.")?;
     if other == id {
         return Err("A chat can't be paired with itself.".into());
     }
+    Ok((other, name.to_string()))
+}
+
+/// Whether a wire prompt's Allow can cover the pair from now on: only between two of the person's chats here (a
+/// terminal's Marv is asked each time). It makes nothing.
+#[tauri::command]
+fn can_pair_chats(desktop: State<'_, Desktop>, id: String, to: String) -> bool {
+    pair_of(&desktop, &id, &to).is_ok()
+}
+
+/// The person's Allow on a chat's wire prompt (a `mesh_send` to another desktop chat with no wire yet; "Just this once"
+/// beside it makes no rule), or "Always deliver" on its waiting mail: chat `id` and the chat whose main inbox is `to`
+/// (`peer.<mesh name>.agent.parent.inbox`) message each other without asking, both ways, until revoked (Teams ›
+/// Advanced). One chat at each end, never a folder, so it covers nobody else. Made only here, from that click, before the
+/// card answers yes: the session then finds the rule and the wire is the rule's (it wakes the other chat, with the team
+/// wake budget a chat pair gets). A wire they approved by hand before gives way to it.
+#[tauri::command]
+async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) -> Result<(), String> {
+    let (other, _) = pair_of(&desktop, &id, &to)?;
     let chats = desktop.chats();
     let title = |cid: &str| {
         chats.iter().find(|c| c.id == cid).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a chat".into())
     };
     let agent = |cid: &str| marv_kernel::AgentId::new(cid).ok_or_else(|| format!("\"{cid}\" isn't a chat id"));
-    let rule = marv_kernel::NewRule {
-        from: marv_kernel::Subject::Agent(agent(&id)?),
-        to: marv_kernel::Subject::Agent(agent(&other)?),
-        mode: marv_kernel::Mode::Send,
-        mutual: true,
-        expires_at_ms: None,
-        by: marv_kernel::RuleBy::Desktop,
-        created_at_ms: now_ms(),
-        label: format!("{} and {} message each other", title(&id), title(&other)),
-    };
-    let (rule_id, snapshot) = rule_store()?.add(rule).await.map_err(|e| e.to_string())?;
-    if let Some(log) = desktop.event_log() {
-        marv_session::kernel_events::log_created(log, rule_id, &snapshot);
+    let (one, two) = (marv_kernel::Subject::Agent(agent(&id)?), marv_kernel::Subject::Agent(agent(&other)?));
+    let store = rule_store()?;
+    let now = now_ms();
+    // Allowed already, from either chat: one rule is enough.
+    let covered = store.load().map_err(|e| e.to_string())?.rules.iter().any(|r| {
+        r.mode == marv_kernel::Mode::Send
+            && r.mutual
+            && r.expires_at_ms.is_none()
+            && r.live_at(now)
+            && ((r.from == one && r.to == two) || (r.from == two && r.to == one))
+    });
+    if !covered {
+        let rule = marv_kernel::NewRule {
+            from: one,
+            to: two,
+            mode: marv_kernel::Mode::Send,
+            mutual: true,
+            expires_at_ms: None,
+            by: marv_kernel::RuleBy::Desktop,
+            created_at_ms: now,
+            label: format!("{} and {} message each other", title(&id), title(&other)),
+        };
+        let (rule_id, snapshot) = store.add(rule).await.map_err(|e| e.to_string())?;
+        if let Some(log) = desktop.event_log() {
+            marv_session::kernel_events::log_created(log, rule_id, &snapshot);
+        }
     }
     desktop.live.sync_rules(&rule_covered(&desktop));
+    desktop.live.pair_by_rule(&id, &other);
     Ok(())
 }
 
@@ -6075,6 +6103,7 @@ pub fn run() {
             mesh_rules,
             allow_folder,
             allow_chat_pair,
+            can_pair_chats,
             revoke_rule,
             board,
             board_post,

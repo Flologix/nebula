@@ -100,3 +100,9 @@ test("a wire prompt offers \"Always between these chats\" only for the main agen
   assert.equal(wirePairTarget(card("mesh_wire", "parent -> peer.x-1.agent.parent.inbox")), null);
   assert.equal(wirePairTarget(card("bash", "parent -> peer.x-1.agent.parent.inbox")), null);
 });
+
+test("waiting mail says when it can always be delivered, and which limit held it", () => {
+  const got = (e: object) => apply([], { type: "mail_waiting", from: "web-1", count: 2, ...e } as never)[0];
+  assert.deepEqual(got({ pair: true }), { kind: "mail", from: "web-1", count: 2, pair: true });
+  assert.deepEqual(got({ pair: false, why: "Paused." }), { kind: "mail", from: "web-1", count: 2, why: "Paused." });
+});

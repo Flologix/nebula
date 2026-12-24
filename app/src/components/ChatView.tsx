@@ -29,7 +29,7 @@ import { TermView, forgetTerm } from "./TermView";
 import { say } from "../lib/dialog";
 import { LINUX } from "../lib/platform";
 import { PRICING_URL, allowanceText, isAllowanceError, nextReset } from "../lib/plan";
-import { wirePairTarget } from "../lib/transcript";
+import { PAIR_NOTE, usePair } from "../lib/pair";
 
 // Voxtype's key is the Omarchy desktop's: named only where it exists.
 const DICTATE_KEY = LINUX ? " (Super+Ctrl+X)" : "";
@@ -577,6 +577,18 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
   const [seenNotice, setSeenNotice] = useState(lastNotice);
   const error = lastNotice && lastNotice !== seenNotice ? lastNotice.text : null;
   const deliver = () => (setMailError(null), desktop.chatDeliverMail(chatId).catch((e) => setMailError(String(e))));
+  // Waiting only because their connection was approved the old way: one click, and it's never asked again.
+  const always = mail.length > 0 && mail.every((m) => m.pair) ? [...new Set(mail.map((m) => m.from))] : [];
+  const deliverAlways = async () => {
+    setMailError(null);
+    try {
+      for (const from of always) await desktop.allowChatPair(chatId, `peer.${from}.agent.parent.inbox`);
+      await desktop.chatDeliverMail(chatId);
+    } catch (e) {
+      setMailError(String(e));
+    }
+  };
+  const held = mail.find((m) => m.why)?.why;
   const key = `chat:${chatId}`;
   const again = () => (forgetTerm(key), setState("starting"), setRun((n) => n + 1));
   // Refused by Free's agent limit: the agents that run, each with End, which frees its place and starts this one.
@@ -637,11 +649,16 @@ function ChatTerminal({ chat, chatId, onOpenActivity }: { chat: Chat; chatId: st
             // A message on a wire that doesn't wake this chat: it waits for the person, who'd otherwise never know.
             <div className="mail-card">
               <span>
-                {mailFrom(mail)} {mail.reduce((n, m) => n + m.count, 0) === 1 ? "is" : "are"} waiting. Its sender was told it
-                waits for you.
+                {mailFrom(mail)} {mail.reduce((n, m) => n + m.count, 0) === 1 ? "is" : "are"} waiting.{" "}
+                {held ?? "Its sender was told it waits for you."}
               </span>
-              <button className="btn" onClick={() => void deliver()}>
-                Deliver now
+              {always.length > 0 && (
+                <button className="btn" title={PAIR_NOTE.replace("Allow lets", "Lets")} onClick={() => void deliverAlways()}>
+                  Always deliver from {always.length === 1 ? "this chat" : "these chats"}
+                </button>
+              )}
+              <button className={always.length > 0 ? "btn plain" : "btn"} onClick={() => void deliver()}>
+                {held ? "Deliver and continue" : "Deliver now"}
               </button>
             </div>
           )}
@@ -798,7 +815,7 @@ function ItemView({
 }: {
   item: Item;
   onAnswer: (id: number, d: Answer) => void;
-  /** The desktop chat it's in: a wire prompt can then offer "Always between these chats". */
+  /** The desktop chat it's in: a wire prompt's Allow can then cover the two chats from now on. */
   chatId?: string | null;
   onOpenSettings?: () => void;
   choices?: ItemChoices;
@@ -884,9 +901,9 @@ function Approval({
   // #185: "Decline and say why" opens a one-line reason; the turn goes on with it. Only for a model's call
   // (`reason`): the engine says which.
   const [why, setWhy] = useState<string | null>(null);
-  // A main agent's send to another chat over a new wire: "Always between these chats" makes the person's rule for the
-  // pair first (on this click, in the desktop), then answers yes, so the wire is the rule's and later messages ask nothing.
-  const pairTo = chatId ? wirePairTarget(r) : null;
+  // A main agent's send to another of the person's chats: Allow makes their rule for the pair first (on this click, in
+  // the desktop), then answers yes, so the wire is the rule's and later messages ask nothing. "Just this once" doesn't.
+  const pairTo = usePair(decision || restored ? null : chatId, r);
   const [pairError, setPairError] = useState<string | null>(null);
   if (decision || restored) {
     // "expired": the session that asked ended first (Marv restarted), so there's nothing left to answer.
@@ -931,8 +948,15 @@ function Approval({
       {r.text && <pre className="code">{r.text}</pre>}
       {r.warning && <div className="warning">{r.warning}</div>}
       {r.note && <span className="note">{r.note}</span>}
+      {pairTo && <span className="note">{PAIR_NOTE}</span>}
       <div className="buttons">
-        <button className="btn primary" autoFocus onClick={() => onAnswer(r.id, "yes")}>
+        <button
+          className="btn primary"
+          autoFocus
+          onClick={() =>
+            pairTo && chatId ? void desktop.allowChatPair(chatId, pairTo).then(() => onAnswer(r.id, "yes"), (e) => setPairError(String(e))) : onAnswer(r.id, "yes")
+          }
+        >
           Allow
         </button>
         {!r.once && (
@@ -940,13 +964,9 @@ function Approval({
             Allow {r.scope} for this chat
           </button>
         )}
-        {pairTo && chatId && (
-          <button
-            className="btn"
-            title="These two chats may message each other from now on without asking, both ways (Teams › Advanced revokes it)"
-            onClick={() => desktop.allowChatPair(chatId, pairTo).then(() => onAnswer(r.id, "yes"), (e) => setPairError(String(e)))}
-          >
-            Always between these chats
+        {pairTo && (
+          <button className="btn" onClick={() => onAnswer(r.id, "yes")}>
+            Just this once
           </button>
         )}
         <button className="btn plain" onClick={() => onAnswer(r.id, "no")}>

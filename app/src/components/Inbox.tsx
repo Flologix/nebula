@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { type ChatRecord, desktop } from "../lib/backend";
 import { type AnswerState, type InboxGroup, type InboxItem, type InboxPreview, LOADING_AGAIN, folderLabel, mailAgo, readKey, recentIds, runs, sentWords } from "../lib/board";
 import { harnessTitle } from "../lib/harness";
+import { PAIR_NOTE, usePair } from "../lib/pair";
 import { lastActive } from "../lib/places";
 
 /** Links in a message open in the browser, not over the inbox. */
@@ -522,6 +523,8 @@ function Reading({
     void load();
   }, [load]);
   const card = item.approval;
+  // A message to another of their chats: Allow covers the two from now on, as in the chat itself.
+  const pairTo = usePair(item.chat, card);
   const k = keyOf(item);
   const messages = preview?.messages ?? null;
   const send = async (text: string, cc: ChatRecord[]) => {
@@ -564,10 +567,25 @@ function Reading({
           <b>{card.title ?? "It asks"}</b>
           {card.agent ? <span className="faint"> · {card.agent}</span> : null}
           {(card.command || card.text) && <pre className="code inbox-detail">{card.command ? `$ ${card.command}` : card.text}</pre>}
+          {pairTo && <span className="faint small">{PAIR_NOTE}</span>}
           <div className="buttons">
-            <button className="btn primary" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "yes"))}>
+            <button
+              className="btn primary"
+              disabled={busy === k}
+              onClick={() =>
+                void act(k, async () => {
+                  if (pairTo) await desktop.allowChatPair(item.chat, pairTo);
+                  await desktop.inboxAnswer(item.chat, card.id, "yes");
+                })
+              }
+            >
               Allow
             </button>
+            {pairTo && (
+              <button className="btn" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "yes"))}>
+                Just this once
+              </button>
+            )}
             {!card.once && card.scope && (
               <button className="btn" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "always"))}>
                 Allow {card.scope} for this chat
