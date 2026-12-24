@@ -152,6 +152,8 @@ export function useChat(id: string | null, settings: ChatSettings, reload = 0) {
   const received = useRef(0);
   const applied = useRef(0);
   const ready = useRef(false);
+  /** The chat is its agent's own terminal: no session here takes settings or lists MCP servers. */
+  const terminal = useRef(false);
   const settingsRef = useRef(settings);
   const sent = useRef(settings);
 
@@ -181,6 +183,7 @@ export function useChat(id: string | null, settings: ChatSettings, reload = 0) {
     let live = true;
     let conn: Connection | null = null;
     ready.current = false;
+    terminal.current = false;
     pending.current = [];
     // Kept until the session is ready: React's dev double-mount runs this twice.
     const opening = first.current?.id === id ? first.current.text : null;
@@ -225,7 +228,8 @@ export function useChat(id: string | null, settings: ChatSettings, reload = 0) {
           setMeshName((e.mesh as string | null) ?? null);
           setAgent({ id, harness: typeof e.harness === "string" ? e.harness : null });
           if ("contextBudget" in e) setBudgetState((b) => ({ ...b, budget: (e.contextBudget as number | null) ?? null, set: (e.contextBudgetSet as number | null) ?? null }));
-          conn?.send({ type: "mcp", action: "status" });
+          terminal.current = e.terminal === true;
+          if (!terminal.current) conn?.send({ type: "mcp", action: "status" });
           const list = (e.commands as Command[]) ?? [];
           setCommands(list);
           try {
@@ -327,7 +331,7 @@ export function useChat(id: string | null, settings: ChatSettings, reload = 0) {
     const before = sent.current;
     if (status !== "ready" || (before.model === settings.model && before.maxSteps === settings.maxSteps && before.yolo === settings.yolo)) return;
     sent.current = settings;
-    connection.current?.send({ type: "configure", ...settings });
+    if (!terminal.current) connection.current?.send({ type: "configure", ...settings });
   }, [settings, status]);
 
   // The id the items belong to: on the render that switches chats they're still the last chat's.

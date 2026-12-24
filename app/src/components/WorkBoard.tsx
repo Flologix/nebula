@@ -5,7 +5,7 @@ import {
   type BoardTask,
   type Column,
   DONE_FOR,
-  type InboxItem,
+  type InboxItem, LOADING_AGAIN,
   MAX_CHATS,
   type TaskAudience,
   boardColumns,
@@ -67,6 +67,8 @@ export function WorkBoard({
   onChanged: () => void;
 }) {
   const [items, setItems] = useState<InboxItem[]>([]);
+  /** Some chats' histories are still being read. */
+  const [loading, setLoading] = useState(false);
   const [tasks, setTasks] = useState<BoardTask[]>([]);
   const [folder, setFolder] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
@@ -78,16 +80,16 @@ export function WorkBoard({
   const reload = useCallback(
     () =>
       Promise.all([desktop.inbox(asked ? asked.split(",") : []), desktop.taskList()]).then(
-        ([r, t]) => (setItems(r.items), setTasks(t)),
+        ([r, t]) => (setItems(r.items), setTasks(t), setLoading(r.loading === true)),
         (e) => setError(String(e instanceof Error ? e.message : e)),
       ),
     [asked],
   );
   useEffect(() => {
     void reload();
-    const timer = setInterval(() => void reload(), 10_000);
+    const timer = setInterval(() => void reload(), loading ? LOADING_AGAIN : 10_000);
     return () => clearInterval(timer);
-  }, [reload]);
+  }, [reload, loading]);
   const act = async (key: string, action: () => Promise<unknown>) => {
     setBusy(key);
     setError(null);

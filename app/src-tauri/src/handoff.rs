@@ -17,6 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::histories::{Kind, Source};
+
 /// The selection's size, in characters (about 10k tokens).
 pub const BUDGET: usize = 40_000;
 
@@ -57,77 +59,77 @@ fn harness_text(text: &str) -> bool {
     .any(|p| t.starts_with(p))
 }
 
+/// One line of Claude Code's session file: what it says, and the reply it's part of (the agent's). None: nothing the
+/// person or the agent said to the other.
+pub fn claude_line(line: &str) -> Option<(Said, Option<String>)> {
+    let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if v["isSidechain"] == true || v["isMeta"] == true {
+        return None;
+    }
+    let texts: Vec<&str> = match &v["message"]["content"] {
+        serde_json::Value::String(s) => vec![s.as_str()],
+        serde_json::Value::Array(blocks) => {
+            blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let joined = texts.join("\n");
+    match v["type"].as_str() {
+        Some("user") if !harness_text(&joined) => Some((said(Who::Person, &joined)?, None)),
+        Some("assistant") => Some((said(Who::Agent, &joined)?, v["message"]["id"].as_str().map(str::to_string))),
+        _ => None,
+    }
+}
+
 /// Claude Code's session file: the person's messages (not tool results) and its replies' text, a reply written over
 /// several lines put together.
 pub fn claude_conversation(text: &str) -> Vec<Said> {
     let mut out: Vec<Said> = Vec::new();
     let mut last_reply: Option<String> = None;
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if v["isSidechain"] == true || v["isMeta"] == true {
-            continue;
+    for (m, reply) in text.lines().filter_map(claude_line) {
+        match out.last_mut() {
+            Some(prev) if m.who == Who::Agent && prev.who == Who::Agent && reply.is_some() && reply == last_reply => {
+                prev.text = format!("{}\n{}", prev.text, m.text);
+            }
+            _ => out.push(m),
         }
-        let content = &v["message"]["content"];
-        let texts: Vec<&str> = match content {
-            serde_json::Value::String(s) => vec![s.as_str()],
-            serde_json::Value::Array(blocks) => {
-                blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect()
-            }
-            _ => Vec::new(),
-        };
-        let joined = texts.join("\n");
-        match v["type"].as_str() {
-            Some("user") if !joined.trim().is_empty() && !harness_text(&joined) => {
-                out.extend(said(Who::Person, &joined));
-                last_reply = None;
-            }
-            Some("assistant") if !joined.trim().is_empty() => {
-                let id = v["message"]["id"].as_str().map(str::to_string);
-                match out.last_mut() {
-                    Some(prev) if prev.who == Who::Agent && id.is_some() && id == last_reply => {
-                        prev.text = format!("{}\n{}", prev.text, joined.trim());
-                    }
-                    _ => out.extend(said(Who::Agent, &joined)),
-                }
-                last_reply = id;
-            }
-            _ => {}
-        }
+        last_reply = reply;
     }
     out
 }
 
-/// A Codex rollout: the person's messages and its replies (`response_item` messages), without what Codex adds.
-pub fn codex_conversation(text: &str) -> Vec<Said> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if !line.contains("\"response_item\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        let p = &v["payload"];
-        if p["type"] != "message" {
-            continue;
-        }
-        let who = match p["role"].as_str() {
-            Some("user") => Who::Person,
-            Some("assistant") => Who::Agent,
-            _ => continue,
-        };
-        let text: Vec<&str> = p["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| matches!(c["type"].as_str(), Some("input_text" | "output_text" | "text")))
-            .filter_map(|c| c["text"].as_str())
-            .collect();
-        let text = text.join("\n");
-        if who == Who::Person && harness_text(&text) {
-            continue;
-        }
-        out.extend(said(who, &text));
+/// One line of a Codex rollout: what it says (a `response_item` message), without what Codex adds.
+pub fn codex_line(line: &str) -> Option<Said> {
+    if !line.contains("\"response_item\"") {
+        return None;
     }
-    out
+    let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let p = &v["payload"];
+    if p["type"] != "message" {
+        return None;
+    }
+    let who = match p["role"].as_str() {
+        Some("user") => Who::Person,
+        Some("assistant") => Who::Agent,
+        _ => return None,
+    };
+    let text: Vec<&str> = p["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| matches!(c["type"].as_str(), Some("input_text" | "output_text" | "text")))
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    let text = text.join("\n");
+    if who == Who::Person && harness_text(&text) {
+        return None;
+    }
+    said(who, &text)
+}
+
+/// A Codex rollout: the person's messages and its replies.
+pub fn codex_conversation(text: &str) -> Vec<Said> {
+    text.lines().filter_map(codex_line).collect()
 }
 
 /// Marv's saved session: what the person saw (`transcript`).
@@ -220,15 +222,12 @@ fn opencode_conversation(home: &Path, dir: &Path) -> Result<Vec<Said>, String> {
     Ok(out)
 }
 
-/// What chat's agent `agent` said with the person in `dir` (its session `session` where it keeps one by id); `None`:
+/// The file chat's agent `agent` keeps its conversation in; None when it keeps none (OpenCode has a database), or
 /// Nebula can't read this agent's history.
-pub fn conversation(agent: &str, session: Option<&str>, dir: &Path, home: &Path, marv_dir: &Path) -> Option<Vec<Said>> {
-    let read = |p: &Path| std::fs::read_to_string(p).ok();
-    match agent {
+pub fn source(agent: &str, session: Option<&str>, dir: &Path, home: &Path, marv_dir: &Path) -> Option<Source> {
+    let (kind, path) = match agent {
         marv_web::terminal_agents::MARV => {
-            let id = session?;
-            let file = marv_session::sessions::SessionStore::new(marv_dir.join("sessions")).file(dir, id);
-            Some(marv_conversation(&read(&file)?))
+            (Kind::Marv, marv_session::sessions::SessionStore::new(marv_dir.join("sessions")).file(dir, session?))
         }
         "claude-code" => {
             let id = session?;
@@ -238,12 +237,27 @@ pub fn conversation(agent: &str, session: Option<&str>, dir: &Path, home: &Path,
                 .flatten()
                 .map(|e| e.path().join(format!("{id}.jsonl")))
                 .find(|p| p.is_file())?;
-            Some(claude_conversation(&read(&file)?))
+            (Kind::Claude, file)
         }
-        "codex" => Some(codex_conversation(&read(&codex_rollout(home, dir, session)?)?)),
-        "opencode" => opencode_conversation(home, dir).ok(),
-        _ => None,
+        "codex" => (Kind::Codex, codex_rollout(home, dir, session)?),
+        _ => return None,
+    };
+    Some(Source { kind, path })
+}
+
+/// What chat's agent `agent` said with the person in `dir` (its session `session` where it keeps one by id); `None`:
+/// Nebula can't read this agent's history.
+pub fn conversation(agent: &str, session: Option<&str>, dir: &Path, home: &Path, marv_dir: &Path) -> Option<Vec<Said>> {
+    if agent == "opencode" {
+        return opencode_conversation(home, dir).ok();
     }
+    let source = source(agent, session, dir, home, marv_dir)?;
+    let text = std::fs::read_to_string(&source.path).ok()?;
+    Some(match source.kind {
+        Kind::Marv => marv_conversation(&text),
+        Kind::Claude => claude_conversation(&text),
+        Kind::Codex => codex_conversation(&text),
+    })
 }
 
 /// `text` cut to `max` characters in the middle, saying so.

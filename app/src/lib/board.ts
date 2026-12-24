@@ -49,7 +49,12 @@ export interface InboxGroup {
 export interface InboxView {
   items: InboxItem[];
   groups: InboxGroup[];
+  /** Some chats' histories are still being read: ask again soon ([`LOADING_AGAIN`]). */
+  loading?: boolean;
 }
+
+/** How soon to ask again while histories are being read, in milliseconds. */
+export const LOADING_AGAIN = 700;
 
 /** The reading pane's conversation (`inbox_preview`). */
 export interface InboxPreview {

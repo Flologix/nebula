@@ -882,6 +882,10 @@ impl Chats {
                 resident.keep.approver.answer(id, decision);
                 Ok(())
             }
+            // The page asking after a session's MCP servers, or telling it the settings changed: a chat that's its
+            // agent's own terminal has no session for either, and nothing of the person's is lost (2026-12-24: shown as
+            // "This chat isn't open." on a chat they had just opened). A context budget they set still says so.
+            (None, ClientMessage::Mcp { .. } | ClientMessage::Configure { context_budget: None, .. }) => Ok(()),
             (None, _) => Err("This chat isn't open.".into()),
         }
     }
@@ -3663,6 +3667,31 @@ done
         assert!(chats.terminal_parts(B).is_some(), "its record, for the terminal's door and cards");
         chats.attach(B, &host.folder(B), "marv", page().0, (0, None));
         assert!(!chats.is_loaded(B), "the page attaches without loading a session");
+        chats.terminal_closed(B);
+    }
+
+    /// A page showing a terminal chat may ask after MCP servers and pass the settings on, whichever comes first, the page
+    /// or the terminal: neither is an error on the chat (they had just opened it). What the person said, or set for this
+    /// chat alone, and can't be taken still says so. (Proven by taking the `Mcp | Configure` arm out of `message`.)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_chat_just_opened_is_never_called_closed() {
+        let host = TestHost::new("term-status", Vec::new(), false);
+        let chats = Chats::new(host.clone());
+        let message = |v: serde_json::Value| serde_json::from_value::<ClientMessage>(v).unwrap();
+        chats.to_terminal(B, &host.folder(B), false).unwrap();
+        chats.attach(B, &host.folder(B), "claude-code", page().0, (0, None));
+        chats.attach(A, &host.folder(A), "claude-code", page().0, (0, None));
+        chats.to_terminal(A, &host.folder(A), false).unwrap();
+        for id in [A, B] {
+            for _ in 0..3 {
+                chats.message(id, message(serde_json::json!({"type": "mcp", "action": "status"}))).unwrap();
+                chats.message(id, message(serde_json::json!({"type": "configure", "yolo": true}))).unwrap();
+            }
+            assert!(chats.message(id, ClientMessage::Send { text: "hello".into() }).is_err(), "a lost message is said");
+            assert!(chats.message(id, message(serde_json::json!({"type": "configure", "contextBudget": 60_000}))).is_err());
+        }
+        assert!(chats.message(C, message(serde_json::json!({"type": "mcp", "action": "status"}))).is_err(), "never opened");
+        chats.terminal_closed(A);
         chats.terminal_closed(B);
     }
 

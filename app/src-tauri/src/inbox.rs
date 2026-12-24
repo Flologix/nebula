@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::handoff::{Said, Who};
+use crate::handoff::Who;
+use crate::histories::Ended;
 
 /// How far back a group thread is offered: older ones aren't news.
 pub const RECENT_SECS: u64 = 3 * 86_400;
@@ -48,7 +49,7 @@ pub enum Ending {
 }
 
 /// The first line of `text` worth showing, at most 200 characters.
-fn first_line(text: &str) -> String {
+pub fn first_line(text: &str) -> String {
     text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(200).collect()
 }
 
@@ -58,10 +59,10 @@ fn is_error(line: &str) -> bool {
     line.starts_with("API Error") || line.starts_with("Error:")
 }
 
-/// How the conversation `said` ends. The person speaking last isn't a problem: the agent may not have started yet, or
+/// How the conversation `said` ends (its last message's first line is enough). The person speaking last isn't a problem: the agent may not have started yet, or
 /// they stopped it themselves (Cloud's "interrupted" is neither too).
-pub fn ending(said: &[Said]) -> Ending {
-    match said.last() {
+pub fn ending(said: &Ended) -> Ending {
+    match &said.last {
         Some(m) if m.who == Who::Agent => {
             let line = first_line(&m.text);
             if is_error(&line) { Ending::Problem(line) } else { Ending::Done(line) }
@@ -110,7 +111,7 @@ pub struct Group {
 /// How one chat of a group thread stands, and what it answered: waiting on the person, working, its answer since the
 /// thread's latest message (`done` or `problem`), not answered yet (`sent`, its agent running or its history not
 /// readable) or `stopped` before answering. `said`: its conversation, `base`: its length when the message went in.
-pub fn answer_state(waiting: bool, busy: bool, running: bool, said: Option<&[Said]>, base: u64) -> (&'static str, String) {
+pub fn answer_state(waiting: bool, busy: bool, running: bool, said: Option<&Ended>, base: u64) -> (&'static str, String) {
     if waiting {
         return ("waiting", String::new());
     }
@@ -118,7 +119,7 @@ pub fn answer_state(waiting: bool, busy: bool, running: bool, said: Option<&[Sai
         return ("working", String::new());
     }
     let Some(said) = said else { return ("sent", String::new()) };
-    if (said.len() as u64) <= base {
+    if said.count <= base {
         return (if running { "sent" } else { "stopped" }, String::new());
     }
     match ending(said) {
@@ -214,6 +215,7 @@ pub fn task_titles(brief: &str, agents: &[String]) -> Result<Vec<String>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::handoff::Said;
 
     fn said(who: Who, text: &str) -> Said {
         Said { who, text: text.to_string() }
@@ -222,15 +224,15 @@ mod tests {
     #[test]
     fn an_answer_is_done_with_its_first_line_and_an_error_reply_is_a_problem() {
         let done = [said(Who::Person, "fix it"), said(Who::Agent, "\nFixed the login bug.\nDetails below.")];
-        assert_eq!(ending(&done), Ending::Done("Fixed the login bug.".into()));
+        assert_eq!(ending(&Ended::from(&done[..])), Ending::Done("Fixed the login bug.".into()));
         let failed = [said(Who::Person, "go"), said(Who::Agent, "API Error: 529 Overloaded\nmore")];
-        assert_eq!(ending(&failed), Ending::Problem("API Error: 529 Overloaded".into()));
+        assert_eq!(ending(&Ended::from(&failed[..])), Ending::Problem("API Error: 529 Overloaded".into()));
     }
 
     #[test]
     fn the_person_speaking_last_or_nothing_said_is_neither() {
-        assert_eq!(ending(&[said(Who::Agent, "hi"), said(Who::Person, "now this")]), Ending::Other);
-        assert_eq!(ending(&[]), Ending::Other);
+        assert_eq!(ending(&Ended::from(&[said(Who::Agent, "hi"), said(Who::Person, "now this")][..])), Ending::Other);
+        assert_eq!(ending(&Ended::default()), Ending::Other);
     }
 
     #[test]
@@ -282,12 +284,12 @@ mod tests {
         let asked = [said(Who::Person, "first"), said(Who::Agent, "Old answer."), said(Who::Person, "add a test")];
         let answered = [&asked[..], &[said(Who::Agent, "Added it.")]].concat();
         // Its old answer isn't the thread's: nothing said since the message went in.
-        assert_eq!(answer_state(false, false, true, Some(&before), 2), ("sent", String::new()));
-        assert_eq!(answer_state(false, false, false, Some(&before), 2), ("stopped", String::new()));
-        assert_eq!(answer_state(false, false, true, Some(&asked), 2), ("sent", String::new()));
-        assert_eq!(answer_state(false, false, true, Some(&answered), 2), ("done", "Added it.".to_string()));
-        assert_eq!(answer_state(true, true, true, Some(&answered), 2).0, "waiting");
-        assert_eq!(answer_state(false, true, true, Some(&answered), 2).0, "working");
+        assert_eq!(answer_state(false, false, true, Some(&Ended::from(&before[..])), 2), ("sent", String::new()));
+        assert_eq!(answer_state(false, false, false, Some(&Ended::from(&before[..])), 2), ("stopped", String::new()));
+        assert_eq!(answer_state(false, false, true, Some(&Ended::from(&asked[..])), 2), ("sent", String::new()));
+        assert_eq!(answer_state(false, false, true, Some(&Ended::from(&answered[..])), 2), ("done", "Added it.".to_string()));
+        assert_eq!(answer_state(true, true, true, Some(&Ended::from(&answered[..])), 2).0, "waiting");
+        assert_eq!(answer_state(false, true, true, Some(&Ended::from(&answered[..])), 2).0, "working");
         assert_eq!(answer_state(false, false, true, None, 0).0, "sent", "a history Nebula can't read");
     }
 

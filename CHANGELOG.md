@@ -16,6 +16,9 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 
 ### Fixed
 
+- Marv desktop: **A sandboxed chat follows its pane's size** (Linux). Its agent kept drawing at the width it started with, and Ctrl+L didn't help: the sandbox keeps the agent in a session of its own, which the system never tells about a new size. Nebula tells it now; it still can't type into your terminal.
+- Marv desktop: opening a chat no longer says "This chat isn't open." now and then.
+- Marv desktop: **Home's inbox opens at once.** It read every recent chat's whole history again (hundreds of MB); now it reads only what was added, remembers that across restarts, and shows the last list meanwhile. What you read or archived stays so.
 - Marv desktop: **Work is no longer lost.** Merge refuses a worktree with a git repository of its own inside (it was reduced to a commit id and deleted); files git ignores that only the worktree has are kept beside it when it goes; a chats, tasks, inbox or settings file that can't be read for a moment is never saved over as empty; the turn after a restore no longer undoes the restore.
 - Marv desktop: a Claude Code turn stopped with Esc no longer stays "working"; two Codex chats in one folder each continue their own conversation; renaming a project's folder keeps its worktrees working; a paid plan's licence is renewed while Nebula stays open; agents behind a symlink, and a symlinked `~/.claude` in a Home chat, start in the sandbox.
 - Marv desktop: **Stop ends a terminal agent, so it frees its place under Free's limit.** The sidebar's Stop left the agent's terminal running, still counted as one of the 3. Stop now ends the process (its conversation is kept); the limit screen lists the running agents with End it and start, and "Start it now" became "Try again"; Activity's rows have ✕ to end an agent beside ■ (stop the turn).

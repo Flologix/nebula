@@ -66,8 +66,42 @@ struct Term {
 impl Term {
     fn resize(&self, size: PtySize) {
         let _ = self.master.resize(size);
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.child.process_id() {
+            tell_size(pid);
+        }
         if let Some(output) = &self.output {
             output.sized(size.cols, size.rows);
+        }
+    }
+}
+
+/// Tells the agent under process `pid` its terminal's size changed. The kernel tells only the session a terminal belongs
+/// to, and a sandboxed agent runs in one of its own (bwrap's `--new-session`, which keeps it from typing into the
+/// person's terminal): it went on drawing at the size it started with (2026-12-24). So the first group of each session
+/// below `pid`'s own gets the same signal here: the agent, not the commands it started in sessions of their own.
+/// Harmless to any other program: SIGWINCH does nothing unless it's asked for.
+#[cfg(target_os = "linux")]
+fn tell_size(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    // After the command's closing parenthesis: state, ppid, pgrp, session.
+    let session = |pid: u32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(3)?.parse().ok()
+    };
+    let own = session(pid);
+    let mut look = vec![pid];
+    while let Some(parent) = look.pop() {
+        let children = std::fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap_or_default();
+        for child in children.split_whitespace().filter_map(|c| c.parse::<u32>().ok()) {
+            match session(child) {
+                now if now == own => look.push(child),
+                // A session's first group has its leader's number, as the session does.
+                Some(led) if led > 1 => {
+                    let _ = killpg(nix::unistd::Pid::from_raw(led), Signal::SIGWINCH);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -847,6 +881,71 @@ mod tests {
         assert_ne!(first, second, "a new terminal");
         assert!(terminals.running("chat:a"));
         assert_ne!(terminals.pid("chat:a"), Some(before), "a new agent process");
+        terminals.close_key("chat:a");
+    }
+
+    /// A sandboxed agent hears of its terminal's new size, in the session of its own that keeps it from typing into the
+    /// person's terminal (which it still can't: no controlling terminal). Proven by taking `tell_size` out of `resize`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sandboxed_agent_hears_its_new_size_and_still_cant_type_into_the_terminal() {
+        let bwrap = |args: &[&str]| {
+            std::process::Command::new("bwrap").args(["--ro-bind", "/", "/", "--dev", "/dev"]).args(args).output()
+        };
+        if !bwrap(&["true"]).is_ok_and(|o| o.status.success()) {
+            assert!(std::env::var_os("MARV_REQUIRE_SANDBOX").is_none(), "bubblewrap must run here");
+            eprintln!("skipped: no bubblewrap");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().to_str().unwrap();
+        // /dev/tty opens only for a session with a controlling terminal, which typing into it (TIOCSTI) needs.
+        let script = "trap 'stty size >> sizes' WINCH; (exec 3</dev/tty) 2>/dev/null && echo tty > tty; echo up > up; while :; do sleep 0.05; done";
+        let argv = [
+            "bwrap",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--bind",
+            at,
+            at,
+            "--unshare-pid",
+            "--die-with-parent",
+            "--new-session",
+            "--chdir",
+            at,
+            "bash",
+            "-c",
+            script,
+        ];
+        let launch = Launch {
+            argv: argv.iter().map(Into::into).collect(),
+            path: None,
+            withheld: Vec::new(),
+            cwd: dir.path().into(),
+            keep: None,
+            env: Vec::new(),
+        };
+        let terminals = Terminals::default();
+        let id = terminals.open_with("chat:a".into(), launch, 80, 24, None, None, None).unwrap();
+        let until = |what: &dyn Fn() -> bool| {
+            let end = Instant::now() + std::time::Duration::from_secs(10);
+            while !what() && Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            what()
+        };
+        assert!(until(&|| dir.path().join("up").exists()), "it started");
+        let sizes = || std::fs::read_to_string(dir.path().join("sizes")).unwrap_or_default();
+        for (cols, rows) in [(132, 40), (61, 20)] {
+            terminals.resize(id, cols, rows);
+            assert!(until(&|| sizes().lines().last() == Some(&format!("{rows} {cols}"))), "{cols}x{rows}: {:?}", sizes());
+        }
+        assert!(!dir.path().join("tty").exists(), "it has no controlling terminal");
         terminals.close_key("chat:a");
     }
 
