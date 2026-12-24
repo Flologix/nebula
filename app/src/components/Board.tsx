@@ -52,7 +52,7 @@ export function Board({ rules, compact }: { rules: number[]; compact?: boolean }
   const entries = board?.entries ?? [];
   return (
     <div className={`board${compact ? " compact" : ""}`}>
-      {board && entries.length === 0 && <p className="faint board-empty">empty: chats post here what they're on (board_post)</p>}
+      {board && entries.length === 0 && <p className="faint board-empty">Nothing yet. Chats post here what they're working on and what's done.</p>}
       {entries.map((e) => (
         <div key={e.refs.join("|")} className="board-entry" title={e.paths.length ? `paths: ${e.paths.join(", ")}` : undefined}>
           <span className="board-meta">
@@ -73,7 +73,7 @@ export function Board({ rules, compact }: { rules: number[]; compact?: boolean }
           <option value="claim">claim</option>
           <option value="done">done</option>
         </select>
-        <input value={text} maxLength={280} placeholder="one line for the chats under this rule" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void post()} />
+        <input value={text} maxLength={280} placeholder="one line for the chats that share this board" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void post()} />
         <button className="btn primary" disabled={!text.trim()} onClick={() => void post()}>
           Post
         </button>

@@ -346,8 +346,8 @@ export function NewTeam({
                   private)
                 </label>
                 <p className="help team-rule-note">
-                  Starting the team makes a rule: <b>every chat and terminal Marv under {folderName}</b> (not only these members) may message the others without
-                  asking, until you end the team. Stop team stops every chat the rule covers.
+                  Starting the team connects them: <b>every chat and every Marv in a terminal under {folderName}</b> (not only these members) may message the others without
+                  asking, until you end the team. Stop team stops all of those chats.
                 </p>
                 {startedHere.length > 0 && (
                   <p className="help warn">
@@ -356,7 +356,7 @@ export function NewTeam({
                   </p>
                 )}
                 {meshWake === "off" && (
-                  <p className="help warn">Wake on mail is off: starting the team turns it to "a rule's wires", so a teammate's message can wake a member.</p>
+                  <p className="help warn">"Let chats wake each other" is set to never: starting the team turns it on for chats you connected, so a teammate's message can wake a member.</p>
                 )}
                 <button className="btn" disabled={problem !== null} title={hasFile ? "Replace this folder's .marv/team.md (asks first)" : "Write .marv/team.md and the missing role files (asks first)"} onClick={() => void save()}>
                   Save as this folder's team file

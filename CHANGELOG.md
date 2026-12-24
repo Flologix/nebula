@@ -17,9 +17,12 @@ What counts as Marv's public API: the `marv` command's flags, subcommands and sl
 ### Changed
 
 - Marv desktop: **Chats work together once you allow it, with no message to deliver by hand.** Allow on a chat's first message to another of your chats now covers the two from then on, both ways: messages arrive by themselves and start the other chat's work. "Just this once" is beside it. A connection you approved before offers "Always deliver from this chat". Messages still come marked as another agent's words, pushes and other risky steps still ask, and chats that go back and forth too long pause and say so. "Wake on mail: never" stays never. Teams › Advanced ends a pair.
+- Marv desktop: **Teams in plain words, and easier to reach.** "Let chats wake each other" (was "Wake on mail") is in Settings › Agents too; Ctrl+K opens Teams and every other page by name; a team's row in the folder tree opens it. Chats added to a team's folder later are listed beside it, a report reads as plain text, and Advanced opens on this folder's connection and doesn't offer one you already have.
 
 ### Fixed
 
+- Marv desktop: **A team's board is never shown empty while it has entries, and End team ends every connection.** Once a member's chat was deleted, the connections made for its worktree were lost to the page.
+- Marv desktop: a long hash or path in a report stays inside its card on the Teams page.
 - Marv desktop: **A sandboxed chat follows its pane's size** (Linux). Its agent kept drawing at the width it started with, and Ctrl+L didn't help: the sandbox keeps the agent in a session of its own, which the system never tells about a new size. Nebula tells it now; it still can't type into your terminal.
 - Marv desktop: opening a chat no longer says "This chat isn't open." now and then.
 - Marv desktop: **Home's inbox opens at once.** It read every recent chat's whole history again (hundreds of MB); now it reads only what was added, remembers that across restarts, and shows the last list meanwhile. What you read or archived stays so.

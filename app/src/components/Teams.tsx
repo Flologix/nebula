@@ -21,11 +21,12 @@ import { Board } from "./Board";
 import { NewTeam, type TeamPick } from "./NewTeam";
 import { roleLabel } from "../lib/teams";
 import { TeamView } from "./TeamView";
+import { WakeSetting } from "./WakeSetting";
 
 const LASTS: { value: string; label: string }[] = [
   { value: "revoked", label: "until I revoke it" },
   { value: "hour", label: "for 1 hour" },
-  { value: "quit", label: "until Marv quits" },
+  { value: "quit", label: "until Nebula quits" },
 ];
 
 /** A rule's folder by its name (`~/Projects/acme` → `acme`), a chat as "a chat". */
@@ -38,7 +39,7 @@ export function ruleName(rule: MeshRule) {
 }
 
 function lasting(rule: { untilQuit: boolean; expiresAtMs: number | null }) {
-  if (rule.untilQuit) return "until Marv quits";
+  if (rule.untilQuit) return "until Nebula quits";
   if (rule.expiresAtMs === null) return "until revoked";
   const left = rule.expiresAtMs - Date.now();
   if (left <= 0) return "expired";
@@ -118,7 +119,9 @@ export function Teams({
 
   const rules = state?.rules ?? [];
   const live = rules.filter((r) => r.mode !== "watch");
-  const rule = rules.find((r) => r.id === selected) ?? live[0] ?? rules[0];
+  // This folder's first: the oldest rule of all is often another project's, with its board.
+  const own = live.filter((r) => teamList?.folderRules.includes(r.id));
+  const rule = rules.find((r) => r.id === selected) ?? own.find((r) => r.mode === "send") ?? own[0] ?? live[0] ?? rules[0];
 
   async function guard(action: () => Promise<unknown>) {
     setError(null);
@@ -155,7 +158,7 @@ export function Teams({
   const rulesGrid = (
       <div className="place-grid">
         <section>
-          <h2 className="place-h">Rules</h2>
+          <h2 className="place-h">Who may message whom</h2>
           {rules.length === 0 && <p className="faint place-empty">None: chats ask you before messaging each other.</p>}
           {rules.map((r) => (
             <button
@@ -166,7 +169,7 @@ export function Teams({
             >
               <b>{ruleName(r)}</b>
               <span className="place-meta">
-                {r.mode === "read" ? "read" : r.mode} · {r.mutual ? "mutual" : "one way"} · {covered(r)} chat{covered(r) === 1 ? "" : "s"} · {lasting(r)}
+                {r.mode === "read" ? "may read chats" : r.mode === "send" ? "may message" : r.mode} · {r.mutual ? "both ways" : "one way"} · {covered(r)} chat{covered(r) === 1 ? "" : "s"} · {lasting(r)}
               </span>
             </button>
           ))}
@@ -183,7 +186,7 @@ export function Teams({
               </button>
             </div>
           )}
-          <MakeRule folder={folder} folderName={folderName} onMade={(made) => (setState(made), setNotice(made.notice ?? null), refresh())} />
+          <MakeRule together={teamList?.worksTogether ?? false} folder={folder} folderName={folderName} onMade={(made) => (setState(made), setNotice(made.notice ?? null), refresh())} />
           <Background grants={grants} onGrants={setGrants} onError={setError} />
           {overlaps.length > 0 && (
             <>
@@ -198,23 +201,13 @@ export function Teams({
               ))}
             </>
           )}
-          <h2 className="place-h spaced">Mesh</h2>
+          <h2 className="place-h spaced">Messages between chats</h2>
           {config && (
             <>
-              <label className="place-row setting">
-                <span>
-                  <b>Wake on mail</b>
-                  <span className="place-meta">whose messages start a turn in an idle chat</span>
-                </span>
-                <select value={config.meshWake === null ? "rules" : config.meshWake ? "on" : "off"} onChange={(e) => void setMesh({ meshWake: e.target.value as "on" | "off" | "rules" })}>
-                  <option value="rules">a rule's wires (default)</option>
-                  <option value="on">any wire</option>
-                  <option value="off">never</option>
-                </select>
-              </label>
-              <Switch label="Radio" help="this Marv shows on the mesh radio (presence, with titles)" on={config.meshRadio} onChange={(on) => void setMesh({ meshRadio: on })} />
-              <Switch label="Chat cards" help="a rule's chats see each other's card (model, folder, what it's on)" on={config.meshCards} onChange={(on) => void setMesh({ meshCards: on })} />
-              {config.problem && <p className="notice error">Your Marv settings file isn't used: {config.problem}</p>}
+              <WakeSetting config={config} onChange={(wake) => void setMesh({ meshWake: wake })} />
+              <Switch label="Show my chats to other Marvs" help="Marv agents in your terminals see which chats are open here, with their titles" on={config.meshRadio} onChange={(on) => void setMesh({ meshRadio: on })} />
+              <Switch label="Chat cards" help="connected chats see each other's model, folder and what they're on" on={config.meshCards} onChange={(on) => void setMesh({ meshCards: on })} />
+              {config.problem && <p className="notice error">Marv's settings file (~/.marv/config.json) isn't used: {config.problem}</p>}
             </>
           )}
           {state?.problem && <p className="notice error">Your rules file isn't used: {state.problem}</p>}
@@ -224,7 +217,7 @@ export function Teams({
         </section>
         <section>
           <h2 className="place-h">Board{rule ? ` · ${ruleName(rule)}` : ""}</h2>
-          {rule && rule.mode !== "watch" ? <Board rules={[rule.id]} /> : <p className="faint place-empty">No rules, so no boards: a rule's chats share one.</p>}
+          {rule && rule.mode !== "watch" ? <Board rules={[rule.id]} /> : <p className="faint place-empty">No connected chats, so no board: they share one.</p>}
         </section>
       </div>
   );
@@ -289,7 +282,7 @@ export function Teams({
         />
       ))}
       <details className="teams-advanced">
-        <summary>Advanced: rules, background work and mesh settings</summary>
+        <summary>Advanced: connections, background work and message settings</summary>
         {rulesGrid}
       </details>
       {newTeam && (
@@ -330,7 +323,7 @@ function Switch({ label, help, on, onChange }: { label: string; help: string; on
 
 /** Your click: chats under a folder may message each other (runtime-kernel 2b), optionally read each other's chats,
  * keep working while you're away (a grant each), each in its own worktree (§14.1). */
-function MakeRule({ folder, folderName, onMade }: { folder: string; folderName: string; onMade: (made: MeshRules) => void }) {
+function MakeRule({ together, folder, folderName, onMade }: { together: boolean; folder: string; folderName: string; onMade: (made: MeshRules) => void }) {
   const [open, setOpen] = useState(false);
   const [lasts, setLasts] = useState("revoked");
   const [keepWorking, setKeepWorking] = useState(false);
@@ -353,6 +346,15 @@ function MakeRule({ folder, folderName, onMade }: { folder: string; folderName: 
     }
   }
 
+  if (!open && together)
+    return (
+      <p className="faint place-empty">
+        Chats under {folderName} already work together.{" "}
+        <button className="link" title="Let them read each other's chats, or keep working while you're away" onClick={() => setOpen(true)}>
+          Allow more…
+        </button>
+      </p>
+    );
   if (!open)
     return (
       <button className="add-link make-rule" onClick={() => setOpen(true)}>
@@ -374,7 +376,7 @@ function MakeRule({ folder, folderName, onMade }: { folder: string; folderName: 
           </option>
         ))}
       </select>
-      <label className="help" title="Each chat there now gets its own grant (later chats ask for theirs): a message on a rule's wire may then edit files in its folder and run sandboxed commands without network, as yolo would, within $2 a day. Everything else still waits for you.">
+      <label className="help" title="Each chat there now gets its own grant (later chats ask for theirs): a message from a connected chat may then edit files in its folder and run sandboxed commands without network, as yolo would, within $2 a day. Everything else still waits for you.">
         <input type="checkbox" checked={keepWorking} onChange={(e) => setKeepWorking(e.target.checked)} /> …and keep working while I'm away
       </label>
       {keepWorking && (

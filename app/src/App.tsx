@@ -781,7 +781,7 @@ function Desktop() {
 
   return (
     <div className="frame">
-      {switching && <QuickSwitch chats={chats} live={live} touched={touched} home={info?.home} onOpen={(c) => (setSwitching(false), openChat(c.id))} onClose={() => setSwitching(false)} />}
+      {switching && <QuickSwitch chats={chats} live={live} touched={touched} home={info?.home} onOpen={(c) => (setSwitching(false), openChat(c.id))} onPlace={(p) => (setSwitching(false), setPlace(p))} onClose={() => setSwitching(false)} />}
       <PlacesBar place={place} onPlace={setPlace} needs={needs.length} todayUsd={usage ? usage.todayUsd : null} />
       {gitMissing && (
         <div className="act-away" role="status">
@@ -936,6 +936,7 @@ function Desktop() {
           onDeleted={(id) => id === chatId && setChatId(null)}
           waiting={waiting}
           onJump={jumpTo}
+          onTeam={(rel) => (selectFolder(rel), setPlace("teams"))}
           onGuest={() => setPlace("activity")}
           touched={touched}
           onSearch={() => setSwitching(true)}
@@ -997,7 +998,7 @@ function Desktop() {
               {roles.length > 0 && (
                 <label className="role-pick">
                   Start as{" "}
-                  <select value={draftRole} onChange={(e) => setDraftRole(e.target.value)} title="A role bounds the chat for its whole life: its tools, the files it may write, whose mesh tasks it takes">
+                  <select value={draftRole} onChange={(e) => setDraftRole(e.target.value)} title="A role bounds the chat for its whole life: its tools, the files it may write, whose tasks it takes">
                     <option value="">no role</option>
                     {roles.map((r) => (
                       <option key={r.name} value={r.name}>

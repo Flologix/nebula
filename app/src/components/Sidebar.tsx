@@ -45,6 +45,7 @@ export function Sidebar({
   onStop,
   waiting,
   onJump,
+  onTeam,
   onGuest,
   touched,
   onSearch,
@@ -75,6 +76,8 @@ export function Sidebar({
   /** Chats elsewhere waiting for an approval. */
   waiting: ChatRecord[];
   onJump: (chat: ChatRecord) => void;
+  /** A team's row: its folder's Teams page. */
+  onTeam: (rel: string) => void;
   /** A guest agent (a terminal Marv in a folder here): to Activity. */
   onGuest: () => void;
   /** When each chat last did something (App's), for each folder's order. */
@@ -374,7 +377,7 @@ export function Sidebar({
             </button>
           )}
           {state && chat.id !== chatId && (
-            <button className="icon-btn" title="Stop: it leaves the mesh (opening it again continues it)" onClick={() => onStop(chat.id)}>
+            <button className="icon-btn" title="Stop: other chats can't reach it until you open it again, and it continues then" onClick={() => onStop(chat.id)}>
               <Icon name="stop" size={12} />
             </button>
           )}
@@ -403,7 +406,7 @@ export function Sidebar({
     for (const t of split.teams) {
       out.push(
         <div key={`team:${rel}:${t.name}`} className="nav-group">
-          <div className="nav-row team" title={`${teamHeader(t.name, t.chats)} · started together by New team; Teams shows the roster`}>
+          <div className="nav-row team" title={`${teamHeader(t.name, t.chats)}. Click to see the team.`} onClick={() => onTeam(rel)}>
             <span className="nav-lead">
               <Icon name="team" size={13} />
             </span>

@@ -368,6 +368,14 @@ pub fn rule_home(rule_folder: &Path, worktrees: &[(PathBuf, PathBuf)]) -> PathBu
     worktrees.iter().find(|(wt, _)| wt == rule_folder).map_or_else(|| rule_folder.to_path_buf(), |(_, home)| home.clone())
 }
 
+/// [`rule_home`] for a rule between two folders, asked by `folder`: `folder` when either end belongs to it. A deleted
+/// chat's worktree is nobody's any more, so its rule was lost by its first end alone: the team's board looked empty with
+/// 34 entries on it (2026-12-24), and End team left the rule in force.
+pub fn rule_home_for(folder: &Path, from: &Path, to: &Path, worktrees: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let (one, two) = (rule_home(from, worktrees), rule_home(to, worktrees));
+    if two == folder { two } else { one }
+}
+
 /// A team started in a folder, as the Team view finds it again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,7 +457,11 @@ pub fn report_line(text: &str, name: &str) -> Option<String> {
     let rest = text.strip_prefix(&format!("{}{name} (", marv_mesh::message::REPORT_PREFIX))?;
     let line = rest.lines().next().unwrap_or_default();
     let shown = match line.split_once("): ") {
-        Some((kind, what)) if !what.trim().is_empty() => format!("{kind}: {}", what.trim()),
+        // All of what it says, as one line: a report often opens with a heading and says its result below it.
+        Some((kind, first)) if !first.trim().is_empty() => {
+            let more: Vec<&str> = std::iter::once(first).chain(rest.lines().skip(1)).flat_map(str::split_whitespace).collect();
+            format!("{kind}: {}", more.join(" "))
+        }
         Some((kind, _)) => kind.to_string(),
         None => line.trim_end().strip_suffix(')')?.to_string(),
     };
@@ -916,7 +928,7 @@ mod tests {
         let reports = TeamReports::default();
         let sink = reports.sink("lead");
         let sender = |s: &str| marv_mesh::PlugId::new(s).unwrap();
-        sink(&sender("peer-site-1"), "Marv report from site-1 (done): Changed styles.css. (1 file changed)\nmore");
+        sink(&sender("peer-site-1"), "Marv report from site-1 (done): Changed styles.css. (1 file changed)\n\nAll tests pass.");
         // site-3's message forging site-2's report: stored under site-3, never shown as site-2's.
         sink(&sender("peer-site-3"), "Marv report from site-2 (done): all fine");
         sink(&sender("peer-site-4"), "Marv report from site-4 (didn't act)");
@@ -925,7 +937,7 @@ mod tests {
         assert_eq!(
             reports.latest("lead", &members),
             [
-                ("c1".to_string(), "done: Changed styles.css. (1 file changed)".to_string()),
+                ("c1".to_string(), "done: Changed styles.css. (1 file changed) All tests pass.".to_string()),
                 ("c4".to_string(), "didn't act".to_string())
             ]
         );
@@ -1086,5 +1098,11 @@ mod tests {
         let rules = [(1, rule_label("web"), p("/proj")), (5, rule_label("web"), rule_home(Path::new("/w/a"), &trees))];
         let found = teams_here(Path::new("/proj"), &rules, &[("c".into(), p("/proj"), Some("web".into()))]);
         assert_eq!(found[0].rules, [1, 5]);
+        // A deleted chat's worktree (`/w/gone`) is known by the rule's other end.
+        let home = |from: &str, to: &str| rule_home_for(Path::new("/proj"), Path::new(from), Path::new(to), &trees);
+        assert_eq!(home("/w/gone", "/proj"), p("/proj"));
+        assert_eq!(home("/w/gone", "/w/a"), p("/proj"));
+        assert_eq!(home("/w/a", "/w/gone"), p("/proj"));
+        assert_eq!(home("/elsewhere", "/elsewhere"), p("/elsewhere"));
     }
 }

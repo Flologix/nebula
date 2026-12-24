@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChatRecord, LiveChat } from "../lib/backend";
 import { searchChats, shortFolder } from "../lib/chatlist";
 import { harnessTitle } from "../lib/harness";
-import { chatTone } from "../lib/places";
+import { type Place, chatTone, findPages } from "../lib/places";
 import { Icon } from "./icons";
 import { ToneMarv } from "./Martian";
 
@@ -16,6 +16,7 @@ export function QuickSwitch({
   touched,
   home,
   onOpen,
+  onPlace,
   onClose,
 }: {
   chats: ChatRecord[];
@@ -24,6 +25,7 @@ export function QuickSwitch({
   /** The home folder: its chats' folder shows as "Home". */
   home?: string;
   onOpen: (chat: ChatRecord) => void;
+  onPlace: (place: Place) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -31,7 +33,11 @@ export function QuickSwitch({
   const list = useRef<HTMLDivElement>(null);
   const found = searchChats(chats, query, touched, live, 50, home);
   const states = new Map(live.map((l) => [l.id, l]));
-  const pick = Math.min(at, Math.max(0, found.length - 1));
+  // Pages by name first ("teams"), then chats.
+  const pages = findPages(query);
+  const count = pages.length + found.length;
+  const pick = Math.min(at, Math.max(0, count - 1));
+  const openPick = () => (pick < pages.length ? onPlace(pages[pick].id) : found[pick - pages.length] && onOpen(found[pick - pages.length]));
 
   useEffect(() => {
     list.current?.querySelector(".switch-row.on")?.scrollIntoView({ block: "nearest" });
@@ -52,21 +58,40 @@ export function QuickSwitch({
           className="switch-input"
           autoFocus
           spellCheck={false}
-          placeholder="Go to a chat: its name, folder, agent or what it did"
+          placeholder="Go to a chat or a page: its name, folder, agent or what it did"
           value={query}
           onChange={(e) => (setQuery(e.target.value), setAt(0))}
           onKeyDown={(e) => {
             if (e.key === "Escape") onClose();
-            else if (e.key === "Enter" && found[pick]) onOpen(found[pick]);
+            else if (e.key === "Enter") openPick();
             else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
-              setAt(e.key === "ArrowDown" ? Math.min(pick + 1, found.length - 1) : Math.max(pick - 1, 0));
+              setAt(e.key === "ArrowDown" ? Math.min(pick + 1, count - 1) : Math.max(pick - 1, 0));
             }
           }}
         />
         <div className="switch-list" ref={list} role="listbox">
-          {found.length === 0 && <p className="nav-empty">No chat matches “{query}”.</p>}
-          {found.map((c, i) => {
+          {count === 0 && <p className="nav-empty">Nothing matches “{query}”.</p>}
+          {pages.map((p, i) => (
+            <div
+              key={`page:${p.id}`}
+              role="option"
+              aria-selected={i === pick}
+              className={`switch-row${i === pick ? " on" : ""}`}
+              onMouseMove={() => i !== pick && setAt(i)}
+              onClick={() => onPlace(p.id)}
+            >
+              <span className="switch-text">
+                <span className="switch-title">{p.label}</span>
+                <span className="switch-summary">{p.what}</span>
+              </span>
+              <span className="switch-meta">
+                <span className="nav-badge">page</span>
+              </span>
+            </div>
+          ))}
+          {found.map((c, n) => {
+            const i = n + pages.length;
             const { tone, word } = chatTone(states.get(c.id));
             return (
               <div

@@ -364,3 +364,20 @@ export function scratchTemplate(roles: RoleShape[]): TemplateShape & { name: str
   const members = (["coordinator", "worker"] as const).filter(has).map((role) => ({ role, model: null }));
   return { name: "team", members: members.length ? members : roles.slice(0, 1).map((r) => ({ role: r.name, model: null })), worktrees: false, readChats: true };
 }
+
+/** A report's Markdown as plain words, for one line on a card: no marks, a link as its text, a table's cells spaced. */
+export function plainLine(text: string): string {
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(^|\s)(#{1,6}|>|[-*+])(?=\s)/g, "$1")
+    .replace(/(\*\*|__|`+|~~)/g, "")
+    .replace(/\|[\s:|-]*\||\|/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The chats in a team's folder that aren't in it: started later, or by hand. Archived ones stay out. */
+export function alongside<C extends { id: string; folder: string; team?: unknown; archived?: number | boolean | null }>(team: string[], chats: C[]): C[] {
+  const folder = chats.find((c) => team.includes(c.id))?.folder;
+  return folder === undefined ? [] : chats.filter((c) => c.folder === folder && !c.team && !c.archived && !team.includes(c.id));
+}

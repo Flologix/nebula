@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { type AgentRow, type ChatRecord, type ChatSettings, type LiveChat, type TeamHere, type WriteOverlap, desktop, isDesktop } from "../lib/backend";
 import { type Item, useChat } from "../lib/chat";
 import { say } from "../lib/dialog";
-import { replyAfterLastUser, roster, teamLead } from "../lib/teams";
+import { chatTone } from "../lib/places";
+import { alongside, plainLine, replyAfterLastUser, roster, teamLead } from "../lib/teams";
 import { Board } from "./Board";
 import { ToneMarv } from "./Martian";
 
@@ -60,6 +61,7 @@ export function TeamView({
   }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cards = roster(team.chats, chats, live, agents, overlaps, replies);
+  const others = alongside(team.chats, chats);
   const lead = teamLead(team.chats, chats);
   const leadChat = chats.find((c) => c.id === lead);
   const viaOpen = lead !== null && lead === open.id;
@@ -140,7 +142,7 @@ export function TeamView({
           </button>
         </span>
       </div>
-      {rule === undefined && <p className="help warn">This team's rule is gone (revoked or expired): its chats ask before messaging each other.</p>}
+      {rule === undefined && <p className="help warn">This team's connection is gone (revoked or expired): its chats ask before messaging each other.</p>}
       <form
         className="team-tell"
         onSubmit={(e) => {
@@ -200,13 +202,30 @@ export function TeamView({
                 )}
               </span>
             ))}
-            {c.report && <span className="team-report" title="Its latest report to the lead">report · {c.report}</span>}
+            {c.report && (
+              <span className="team-report" title={`Its latest report to the lead:\n${plainLine(c.report)}`}>
+                {plainLine(c.report)}
+              </span>
+            )}
           </div>
         ))}
       </div>
+      {others.length > 0 && (
+        <p className="place-meta team-others">
+          Also working in this folder:{" "}
+          {others.map((c) => {
+            const { tone, word } = chatTone(live.find((l) => l.id === c.id));
+            return (
+              <button key={c.id} className="btn plain" title={`Open this chat (${word})`} onClick={() => onOpenChat(c.id)}>
+                <ToneMarv tone={tone} /> {c.title || "untitled"}
+              </button>
+            );
+          })}
+        </p>
+      )}
       {notice && <p className="notice">{notice}</p>}
       <h2 className="place-h spaced">Board</h2>
-      {team.rules.length > 0 ? <Board rules={team.rules} /> : <p className="faint place-empty">No rule, so no board.</p>}
+      {team.rules.length > 0 ? <Board rules={team.rules} /> : <p className="faint place-empty">Its chats aren't connected any more, so there's no board.</p>}
     </section>
   );
 }

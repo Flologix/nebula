@@ -3930,12 +3930,15 @@ button.space {
 
 .team-roster {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 10px;
 }
 
 .team-roster-card {
   display: grid;
+  /* A long hash or path in a report wraps inside its card, never past it. */
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 4px;
   align-content: start;
   padding: 10px 12px;
@@ -3959,7 +3962,22 @@ button.space {
   justify-self: start;
 }
 
+.team-others .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 4px 2px 0;
+}
+
+.nav-row.team {
+  cursor: pointer;
+}
+
 .team-report {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
   font-size: 12px;
   color: var(--tx-2);
   font-style: italic;

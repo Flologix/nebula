@@ -580,6 +580,10 @@ export interface TeamList {
   teams: TeamEntry[];
   problems: string[];
   here: TeamHere[];
+  /** The rules that belong to this folder, a team's or not. */
+  folderRules: number[];
+  /** Every chat under this folder may message the others already. */
+  worksTogether: boolean;
   /** The folder has a .marv/team.md (Save asks before replacing it). */
   hasFile: boolean;
   /** mesh.wake now: Start team turns "off" into "rules" for every chat. */
