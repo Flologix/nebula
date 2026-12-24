@@ -77,7 +77,8 @@ export type Item =
   /** What a /command printed. */
   | { kind: "output"; text: string }
   /** Mail that doesn't start a turn in a terminal chat: a card over its terminal until it's read. */
-  | { kind: "mail"; from: string; count: number };
+  /** `pair`: from another of the person's chats, which "Always deliver" would cover. `why`: the limit that stopped it. */
+  | { kind: "mail"; from: string; count: number; pair?: boolean; why?: string };
 
 const STOPS: Record<string, string> = {
   step_limit: "Stopped at the step limit.",
@@ -183,7 +184,7 @@ export function apply(items: Item[], e: ServerEvent): Item[] {
       return next;
     case "mail_waiting":
       if (e.clear) return next.filter((it) => it.kind !== "mail");
-      next.push({ kind: "mail", from: String(e.from), count: Number(e.count) || 1 });
+      next.push({ kind: "mail", from: String(e.from), count: Number(e.count) || 1, ...(e.pair === true && { pair: true }), ...(typeof e.why === "string" && { why: e.why }) });
       return next;
     case "checkpoint_failed":
       next.push({ kind: "notice", text: String(e.text), tone: "warn" });
@@ -238,7 +239,7 @@ export function settle(items: Item[], waiting: readonly number[]): Item[] {
 
 /**
  * The other chat's main inbox a wire prompt asks to send to (`peer.<mesh name>.agent.parent.inbox`), when the card is
- * the main agent's `mesh_send` over a new wire to another Marv: the card can then offer "Always between these chats".
+ * the main agent's `mesh_send` over a new wire to another Marv: its Allow can then cover the pair from now on.
  * From the card's scope (`parent -> <receptacle>`); none for a worker's, a call's or a pane's.
  */
 export function wirePairTarget(r: { tool: string; scope: string; agent?: string | null }): string | null {

@@ -882,6 +882,10 @@ impl Chats {
                 resident.keep.approver.answer(id, decision);
                 Ok(())
             }
+            // The page asking after a session's MCP servers, or telling it the settings changed: a chat that's its
+            // agent's own terminal has no session for either, and nothing of the person's is lost (2026-12-24: shown as
+            // "This chat isn't open." on a chat they had just opened). A context budget they set still says so.
+            (None, ClientMessage::Mcp { .. } | ClientMessage::Configure { context_budget: None, .. }) => Ok(()),
             (None, _) => Err("This chat isn't open.".into()),
         }
     }
@@ -1004,6 +1008,19 @@ impl Chats {
         for resident in self.inner().residents.values() {
             if let Some(mesh) = &resident.keep.mesh {
                 mesh.set_cards(on);
+            }
+        }
+    }
+
+    /// Chats `one` and `two` are a rule's from now on (`allow_chat_pair`): the wires between them approved by hand go, so
+    /// the next message is the rule's ([`marv_session::mesh::drop_hand_wires`]). A chat whose door its terminal's Marv
+    /// has now keeps that Marv's own wires until it starts again.
+    pub fn pair_by_rule(&self, one: &str, two: &str) {
+        let inner = self.inner();
+        for (id, other) in [(one, two), (two, one)] {
+            let name = inner.residents.get(other).and_then(|r| r.keep.mesh_name.clone());
+            if let (Some(mesh), Some(name)) = (inner.residents.get(id).and_then(|r| r.keep.mesh.as_ref()), name) {
+                marv_session::mesh::drop_hand_wires(mesh, &name);
             }
         }
     }
@@ -1466,10 +1483,23 @@ impl Chats {
         if shown.is_empty() {
             return;
         }
-        self.inner().mail_shown.insert(id.to_string());
+        let chats: HashSet<String> = {
+            let mut inner = self.inner();
+            inner.mail_shown.insert(id.to_string());
+            inner.residents.values().filter_map(|r| r.keep.mesh_name.clone()).collect()
+        };
         for w in shown {
             let from = marv_mesh::discovery::peer_session(&w.by.sender).map_or_else(|| w.by.sender.to_string(), String::from);
-            let _ = out.send(serde_json::json!({"type": "mail_waiting", "from": marv_core::printable(&from), "count": w.count}));
+            // Another of the person's chats, held only because its wire was approved by hand: the card can offer to always
+            // deliver from it. Not with waking off altogether (their choice), nor for a limit: a rule lifts neither.
+            let wakes = self.host.mesh_wake().any();
+            let pair = wakes && w.why == marv_session::mesh::WakeSkip::Off && chats.contains(&from);
+            let mut card =
+                serde_json::json!({"type": "mail_waiting", "from": marv_core::printable(&from), "count": w.count, "pair": pair});
+            if let Some(why) = held_by(w.why) {
+                card["why"] = why.into();
+            }
+            let _ = out.send(card);
             let (mesh, by, out) = (mesh.clone(), w.by.clone(), out.clone());
             tokio::spawn(async move {
                 if let Some(line) = marv_session::task_report::waiting_report(&mesh, &by).await {
@@ -2302,6 +2332,18 @@ async fn watch_harness(
         }
         let Some(chats) = chats.upgrade() else { return };
         chats.look_harness(&id).await;
+    }
+}
+
+/// What the card says of mail a limit holds, in the person's words; None when no limit does.
+fn held_by(why: marv_session::mesh::WakeSkip) -> Option<&'static str> {
+    use marv_session::mesh::WakeSkip;
+    match why {
+        WakeSkip::Off | WakeSkip::Report => None,
+        WakeSkip::Limited => Some("It wrote several times within a minute, so Nebula held this one back."),
+        WakeSkip::Hop | WakeSkip::Rounds | WakeSkip::Paused | WakeSkip::TeamBudget | WakeSkip::TeamCeiling => Some(
+            "Your chats have gone back and forth for a while without you, so Nebula paused them. Look at what they've done, then let them go on.",
+        ),
     }
 }
 
@@ -3666,6 +3708,31 @@ done
         chats.terminal_closed(B);
     }
 
+    /// A page showing a terminal chat may ask after MCP servers and pass the settings on, whichever comes first, the page
+    /// or the terminal: neither is an error on the chat (they had just opened it). What the person said, or set for this
+    /// chat alone, and can't be taken still says so. (Proven by taking the `Mcp | Configure` arm out of `message`.)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminal_chat_just_opened_is_never_called_closed() {
+        let host = TestHost::new("term-status", Vec::new(), false);
+        let chats = Chats::new(host.clone());
+        let message = |v: serde_json::Value| serde_json::from_value::<ClientMessage>(v).unwrap();
+        chats.to_terminal(B, &host.folder(B), false).unwrap();
+        chats.attach(B, &host.folder(B), "claude-code", page().0, (0, None));
+        chats.attach(A, &host.folder(A), "claude-code", page().0, (0, None));
+        chats.to_terminal(A, &host.folder(A), false).unwrap();
+        for id in [A, B] {
+            for _ in 0..3 {
+                chats.message(id, message(serde_json::json!({"type": "mcp", "action": "status"}))).unwrap();
+                chats.message(id, message(serde_json::json!({"type": "configure", "yolo": true}))).unwrap();
+            }
+            assert!(chats.message(id, ClientMessage::Send { text: "hello".into() }).is_err(), "a lost message is said");
+            assert!(chats.message(id, message(serde_json::json!({"type": "configure", "contextBudget": 60_000}))).is_err());
+        }
+        assert!(chats.message(C, message(serde_json::json!({"type": "mcp", "action": "status"}))).is_err(), "never opened");
+        chats.terminal_closed(A);
+        chats.terminal_closed(B);
+    }
+
     /// A chat's terminal Marv is the chat on the mesh: the chat's door closes while it runs (so the terminal's Marv can
     /// take the chat's name) and opens again, under the same name, when it ends.
     #[tokio::test(flavor = "multi_thread")]
@@ -3772,6 +3839,7 @@ done
         let card = got.lock().unwrap().iter().find(|e| e["type"] == "mail_waiting").cloned().unwrap();
         assert_eq!(card["count"], 1);
         assert!(card["from"].as_str().unwrap().contains("worker"), "{card}");
+        assert!(card["pair"] == false && card["why"].is_null(), "not one of their chats: nothing to always deliver: {card}");
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(host.typed.lock().unwrap().is_empty(), "not typed in: the wire doesn't wake it");
         assert_eq!(count(&got, "mail_waiting"), 1, "one card per message");
@@ -3783,6 +3851,41 @@ done
         until("the card goes", || got.lock().unwrap().iter().any(|e| e["type"] == "mail_waiting" && e["clear"] == true)).await;
         assert!(chats.deliver_mail(A).is_err(), "nothing left to deliver");
         chats.terminal_closed(A);
+    }
+
+    /// Mail from another of the person's chats, on a wire they approved by hand: its card can offer to always deliver it.
+    /// Not while waking is off altogether: that's their choice, and a rule wouldn't change it.
+    #[cfg(unix)] // a bash script stands in for the agent
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mail_from_ones_own_chat_can_be_delivered_always_unless_waking_is_off() {
+        use marv_session::config::MeshWake;
+        for (wake, pair) in [(MeshWake::Rules, true), (MeshWake::Off, false)] {
+            let host = TestHost::new("term-mail-pair", Vec::new(), false);
+            *host.wake.lock().unwrap() = wake;
+            fake_claude(&host, A);
+            let chats = Chats::new(host.clone());
+            let (sink, got) = page();
+            chats.attach(A, &host.folder(A), "claude-code", sink, (0, None));
+            chats.attach(B, &host.folder(B), "claude-code", page().0, (0, None));
+            chats.to_terminal(A, &host.folder(A), false).unwrap();
+            chats.terminal_state(A, AgentState::Idle);
+            let mesh = chats.with_resident(A, |r| r.keep.mesh.clone()).flatten().expect("on the mesh");
+            let other = chats.with_resident(B, |r| r.keep.mesh_name.clone()).flatten().expect("on the mesh");
+            let peer = PlugId::new(format!("peer-{other}")).unwrap();
+            let _plug = mesh.plug(peer.clone()).unwrap();
+            let inbox = ReceptacleName::new("agent.parent.inbox").unwrap();
+            let request = WireRequest { from: peer.clone(), to: inbox.clone(), mode: WireMode::Send, asked_by: peer.clone() };
+            mesh.grant(request, Approver::Tui).await.unwrap();
+            send_from(&mesh, &peer, "done").await;
+            until("a card", || count(&got, "mail_waiting") == 1).await;
+            let card = got.lock().unwrap().iter().find(|e| e["type"] == "mail_waiting").cloned().unwrap();
+            assert_eq!((&card["from"], &card["pair"]), (&json!(other), &json!(pair)), "{card}");
+            // Allowed always: the old wire gives way, and the mail that waits is still there to deliver.
+            chats.pair_by_rule(A, B);
+            assert!(mesh.authorize(&peer, &inbox, WireMode::Send).is_err(), "the next message asks the rule");
+            chats.deliver_mail(A).unwrap();
+            chats.terminal_closed(A);
+        }
     }
 
     /// A wire request to a terminal chat's door (another Marv's first message) is answered from the card over its

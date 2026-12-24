@@ -18,6 +18,7 @@ mod dock;
 mod github;
 mod handoff;
 mod hang_report;
+mod histories;
 mod inbox;
 mod instance;
 pub mod login_env;
@@ -53,6 +54,8 @@ use tokio::sync::mpsc;
 
 struct Desktop {
     store: Store,
+    /// How far each chat's history was read, for the inbox.
+    histories: std::sync::Arc<histories::Histories>,
     /// The chats kept while the app runs (#155, runtime-kernel 1): on the mesh, their sessions loaded or asleep.
     live: std::sync::Arc<chats::Chats>,
     /// The folder named on the command line (`marv-desktop <dir>`), until the page takes it.
@@ -2342,34 +2345,61 @@ fn chat_conversation(chat: &Chat) -> Option<Vec<handoff::Said>> {
     handoff::conversation(agent, chat.session_id.as_deref(), &dir, &marv_session::paths::home_dir(), &marv_dir())
 }
 
+/// Chat `chat`'s history file ([`handoff::source`]).
+fn chat_source(chat: &Chat) -> Option<histories::Source> {
+    let (dir, _) = work_root(chat).ok()?;
+    let agent = marv_web::terminal_agents::for_chat(chat.harness.as_deref()).id;
+    handoff::source(agent, chat.session_id.as_deref(), &dir, &marv_session::paths::home_dir(), &marv_dir())
+}
+
+/// How chat `chat`'s conversation stands, read up to now ([`histories`]: only what was added since).
+fn chat_ended(desktop: &Desktop, chat: &Chat) -> Option<histories::Ended> {
+    match chat_source(chat) {
+        Some(source) => desktop.histories.ended(&source),
+        None => chat_conversation(chat).map(|said| histories::Ended::from(&said[..])),
+    }
+}
+
 /// A chat's state when its conversation was read: busy, waiting, its terminal running.
 type ReadIn = (bool, usize, bool);
 
-/// Each chat's conversation as last read, with the state it was read in and when. The inbox is asked every few
-/// seconds, and reading a history costs more than that allows (a Codex rollout is found among all of them, OpenCode's
+/// How each chat's conversation stood as last read, with the state it was read in and when. The inbox is asked every few
+/// seconds, and finding a history costs more than that allows (a Codex rollout is found among all of them, OpenCode's
 /// is a database): it's read again when the chat's state changes (a turn ended), or after [`CONVERSATION_FOR`].
 static CONVERSATIONS: Mutex<std::collections::BTreeMap<String, Read>> = Mutex::new(std::collections::BTreeMap::new());
 
-/// One chat's conversation as read: when, in which state, and what it said (None: not readable).
-type Read = (std::time::Instant, ReadIn, Option<Vec<handoff::Said>>);
+/// One chat's conversation as read: when, in which state, and how it stood (None: not readable).
+type Read = (std::time::Instant, ReadIn, Option<histories::Ended>);
 
 const CONVERSATION_FOR: Duration = Duration::from_secs(30);
 
-/// Chat `chat`'s conversation, from [`CONVERSATIONS`] while it's fresh for `state`, else read again (`fresh`: always).
-fn conversation_cached(chat: &Chat, state: ReadIn, fresh: bool) -> Option<Vec<handoff::Said>> {
-    if !fresh
-        && let Some((at, was, said)) = CONVERSATIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&chat.id)
+/// How long the inbox reads histories itself: what's left then is read apart, and shown once it is.
+const INBOX_READS_FOR: Duration = Duration::from_millis(250);
+
+/// How chat `chat`'s conversation stands, from [`CONVERSATIONS`] while that's fresh for `state`, else read again. A long
+/// read is left to a thread of its own, as is any once `until` passed ([`histories::Histories::soon`]).
+fn ended_soon(desktop: &Desktop, chat: &Chat, state: ReadIn, until: std::time::Instant) -> histories::Known {
+    use histories::Known;
+    let known = |ended: Option<histories::Ended>| ended.map_or(Known::No, Known::Is);
+    if let Some((at, was, ended)) = CONVERSATIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&chat.id)
         && *was == state
         && at.elapsed() < CONVERSATION_FOR
     {
-        return said.clone();
+        return known(ended.clone());
     }
-    let said = chat_conversation(chat);
+    let ended = match chat_source(chat) {
+        Some(source) => match desktop.histories.soon(&source, std::time::Instant::now() >= until) {
+            Known::Reading => return Known::Reading,
+            Known::Is(ended) => Some(ended),
+            Known::No => None,
+        },
+        None => chat_ended(desktop, chat),
+    };
     CONVERSATIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(chat.id.clone(), (std::time::Instant::now(), state, said.clone()));
-    said
+        .insert(chat.id.clone(), (std::time::Instant::now(), state, ended.clone()));
+    known(ended)
 }
 
 /// One row of the inbox: a chat waiting on the person, or one whose agent answered or failed since they last looked.
@@ -2423,6 +2453,8 @@ struct InboxThread {
 struct InboxView {
     items: Vec<InboxItem>,
     groups: Vec<InboxThread>,
+    /// Some histories are still being read: what they hold comes with a later look.
+    loading: bool,
 }
 
 /// The inbox (`inbox`): every chat waiting on the person, then each of `ids` (the chats the page counts as recent,
@@ -2455,6 +2487,8 @@ fn inbox_view(app: &AppHandle, ids: &[String]) -> InboxView {
         version,
         read: false,
     };
+    let until = std::time::Instant::now() + INBOX_READS_FOR;
+    let mut loading = false;
     let mut items = Vec::new();
     let mut lengths: HashMap<String, u64> = HashMap::new();
     for c in &chats {
@@ -2481,8 +2515,15 @@ fn inbox_view(app: &AppHandle, ids: &[String]) -> InboxView {
         if busy || !ids.contains(&c.id) {
             continue;
         }
-        let Some(said) = conversation_cached(c, (busy, waiting, running), false) else { continue };
-        let version = said.len() as u64;
+        let said = match ended_soon(&desktop, c, (busy, waiting, running), until) {
+            histories::Known::Is(said) => said,
+            histories::Known::Reading => {
+                loading = true;
+                continue;
+            }
+            histories::Known::No => continue,
+        };
+        let version = said.count;
         lengths.insert(c.id.clone(), version);
         if marks.is_reviewed(&c.id, version) {
             continue;
@@ -2507,15 +2548,27 @@ fn inbox_view(app: &AppHandle, ids: &[String]) -> InboxView {
     // would have had since are folded into it.
     let now = now_ms() / 1000;
     let mut groups = Vec::new();
-    for g in marks.groups.iter().filter(|g| !g.archived && now.saturating_sub(g.at) <= inbox::RECENT_SECS) {
+    'groups: for g in marks.groups.iter().filter(|g| !g.archived && now.saturating_sub(g.at) <= inbox::RECENT_SECS) {
         let mut answers = Vec::new();
         let mut seen = g.messages.len().to_string();
         for c in g.chats.iter().filter_map(|id| chats.iter().find(|c| &c.id == id)) {
             let (busy, waiting, running) = state_of(c);
-            let said = if busy || waiting > 0 { None } else { conversation_cached(c, (busy, waiting, running), false) };
+            let said = if busy || waiting > 0 {
+                None
+            } else {
+                match ended_soon(&desktop, c, (busy, waiting, running), until) {
+                    histories::Known::Is(said) => Some(said),
+                    // Shown once all its chats are known: half known, it would look new again.
+                    histories::Known::Reading => {
+                        loading = true;
+                        continue 'groups;
+                    }
+                    histories::Known::No => None,
+                }
+            };
             let base = g.base.get(&c.id).copied().unwrap_or_default();
-            let (state, line) = inbox::answer_state(waiting > 0, busy, running, said.as_deref(), base);
-            seen.push_str(&format!(";{}:{state}:{}", c.id, said.as_ref().map_or(0, Vec::len)));
+            let (state, line) = inbox::answer_state(waiting > 0, busy, running, said.as_ref(), base);
+            seen.push_str(&format!(";{}:{state}:{}", c.id, said.as_ref().map_or(0, |s| s.count)));
             answers.push(GroupAnswer {
                 chat: c.id.clone(),
                 title: c.title.clone(),
@@ -2543,7 +2596,7 @@ fn inbox_view(app: &AppHandle, ids: &[String]) -> InboxView {
             read: marks.is_read(&format!("group:{}", g.id), version),
         });
     }
-    InboxView { items, groups }
+    InboxView { items, groups, loading }
 }
 
 /// One message of a chat's conversation, for the inbox's reading pane.
@@ -2572,19 +2625,35 @@ async fn inbox_preview(app: AppHandle, id: String, last: Option<usize>) -> Resul
         let desktop = app.state::<Desktop>();
         let chat = desktop.chats().into_iter().find(|c| c.id == id).ok_or("That chat is gone.")?;
         let state = desktop.live.states().into_iter().find(|s| s.id == id);
-        let (busy, waiting) = state.map_or((false, 0), |s| (s.busy, s.waiting));
-        let running = app.state::<terminals::Terminals>().running(&format!("chat:{id}"));
-        let said = conversation_cached(&chat, (busy, waiting, running), true);
-        let all = said.as_deref().unwrap_or_default();
         let last = last.unwrap_or(8).clamp(1, 500);
-        let messages = all[all.len().saturating_sub(last)..]
+        // From the end of the file: a long history's whole isn't needed for its last words.
+        let (said, count) = match chat_source(&chat) {
+            Some(source) => {
+                let said = histories::recent(&source, last);
+                let count = match desktop.histories.soon(&source, false) {
+                    histories::Known::Is(ended) => ended.count as usize,
+                    // Not counted yet: how many came before is left out.
+                    _ => 0,
+                };
+                (said, count)
+            }
+            None => {
+                let mut all = chat_conversation(&chat);
+                let count = all.as_ref().map_or(0, Vec::len);
+                (all.as_mut().map(|all| all.split_off(count.saturating_sub(last))), count)
+            }
+        };
+        let messages: Vec<Spoken> = said
+            .as_deref()
+            .unwrap_or_default()
             .iter()
             .map(|m| Spoken {
                 from: if m.who == handoff::Who::Person { "Person" } else { "Agent" },
                 text: marv_core::printable(&m.text.chars().take(4_000).collect::<String>()),
             })
             .collect();
-        Ok(InboxPreview { messages, earlier: all.len().saturating_sub(last), working: busy, readable: said.is_some() })
+        let earlier = count.saturating_sub(messages.len());
+        Ok(InboxPreview { messages, earlier, working: state.is_some_and(|s| s.busy), readable: said.is_some() })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2617,7 +2686,7 @@ async fn inbox_group_archive(app: AppHandle, id: String) -> Result<(), String> {
             .chats()
             .iter()
             .filter(|c| chats.contains(&c.id))
-            .filter_map(|c| Some((c.id.clone(), chat_conversation(c)?.len() as u64)))
+            .filter_map(|c| Some((c.id.clone(), chat_ended(&desktop, c)?.count)))
             .collect();
         desktop.store.modify_inbox(|marks| marks.reviewed.extend(lengths))
     })
@@ -2642,8 +2711,10 @@ async fn send_to(app: &AppHandle, chats: &[String], text: &str, group: Option<&s
     // Each chat's conversation length before it, so the thread knows its answer from what it said before.
     let base: std::collections::BTreeMap<String, u64> = if chats.len() > 1 || group.is_some() {
         let wanted: Vec<Chat> = records.iter().filter(|c| chats.contains(&c.id)).cloned().collect();
+        let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            wanted.iter().map(|c| (c.id.clone(), chat_conversation(c).map_or(0, |s| s.len() as u64))).collect()
+            let desktop = app.state::<Desktop>();
+            wanted.iter().map(|c| (c.id.clone(), chat_ended(&desktop, c).map_or(0, |s| s.count))).collect()
         })
         .await
         .unwrap_or_default()
@@ -2794,7 +2865,7 @@ async fn task_confirm(app: AppHandle, id: String, chat: String) -> Result<tasks:
         // Only a result the person could have read: a chat whose agent hasn't answered isn't confirmed (a task's card
         // offered Confirm for its new chats, three seconds after it was posted).
         let record = desktop.chats().into_iter().find(|c| c.id == chat).ok_or("That chat is gone.")?;
-        tasks::may_confirm(chat_conversation(&record).as_deref())?;
+        tasks::may_confirm(chat_ended(&desktop, &record).as_ref())?;
         let task = desktop.store.modify_tasks(|all| {
             let task = all.iter_mut().find(|t| t.id == id).ok_or("That task is gone.")?;
             tasks::confirm(task, &chat, now)?;
@@ -2804,7 +2875,7 @@ async fn task_confirm(app: AppHandle, id: String, chat: String) -> Result<tasks:
             .chats()
             .iter()
             .filter(|c| task.chats.contains(&c.id))
-            .filter_map(|c| Some((c.id.clone(), chat_conversation(c)?.len() as u64)))
+            .filter_map(|c| Some((c.id.clone(), chat_ended(&desktop, c)?.count)))
             .collect();
         desktop.store.modify_inbox(|marks| marks.reviewed.extend(lengths))?;
         Ok(task)
@@ -4136,46 +4207,74 @@ async fn make_rules_between(
     Ok(ids)
 }
 
-/// The person's "Always between these chats" on a chat's wire prompt (a `mesh_send` to another desktop chat with no
-/// wire yet): chat `id` and the chat whose main inbox is `to` (`peer.<mesh name>.agent.parent.inbox`) message each
-/// other without asking, both ways, until revoked (Teams › Advanced). One chat at each end, never a folder, so it
-/// covers nobody else. Made only here, from that click, before the card answers yes: the session then finds the rule
-/// and the wire is the rule's (it wakes the other chat, with the team wake budget a chat pair gets).
-#[tauri::command]
-async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) -> Result<(), String> {
+/// The chat of the person's whose main inbox is `to` (`peer.<mesh name>.agent.parent.inbox`), when chat `id` can be
+/// paired with it ([`allow_chat_pair`]).
+fn pair_of(desktop: &Desktop, id: &str, to: &str) -> Result<(String, String), String> {
     let name = to
         .strip_prefix("peer.")
         .and_then(|rest| rest.strip_suffix(".agent.parent.inbox"))
         .ok_or("Only a message to another chat can be allowed always.")?;
-    let names = chat_names(&desktop);
-    let other = names
-        .iter()
+    let other = chat_names(desktop)
+        .into_iter()
         .find(|(_, n)| n == name)
-        .map(|(cid, _)| cid.clone())
+        .map(|(cid, _)| cid)
         .ok_or("That chat isn't one of yours on this computer.")?;
     if other == id {
         return Err("A chat can't be paired with itself.".into());
     }
+    Ok((other, name.to_string()))
+}
+
+/// Whether a wire prompt's Allow can cover the pair from now on: only between two of the person's chats here (a
+/// terminal's Marv is asked each time). It makes nothing.
+#[tauri::command]
+fn can_pair_chats(desktop: State<'_, Desktop>, id: String, to: String) -> bool {
+    pair_of(&desktop, &id, &to).is_ok()
+}
+
+/// The person's Allow on a chat's wire prompt (a `mesh_send` to another desktop chat with no wire yet; "Just this once"
+/// beside it makes no rule), or "Always deliver" on its waiting mail: chat `id` and the chat whose main inbox is `to`
+/// (`peer.<mesh name>.agent.parent.inbox`) message each other without asking, both ways, until revoked (Teams ›
+/// Advanced). One chat at each end, never a folder, so it covers nobody else. Made only here, from that click, before the
+/// card answers yes: the session then finds the rule and the wire is the rule's (it wakes the other chat, with the team
+/// wake budget a chat pair gets). A wire they approved by hand before gives way to it.
+#[tauri::command]
+async fn allow_chat_pair(desktop: State<'_, Desktop>, id: String, to: String) -> Result<(), String> {
+    let (other, _) = pair_of(&desktop, &id, &to)?;
     let chats = desktop.chats();
     let title = |cid: &str| {
         chats.iter().find(|c| c.id == cid).map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "a chat".into())
     };
     let agent = |cid: &str| marv_kernel::AgentId::new(cid).ok_or_else(|| format!("\"{cid}\" isn't a chat id"));
-    let rule = marv_kernel::NewRule {
-        from: marv_kernel::Subject::Agent(agent(&id)?),
-        to: marv_kernel::Subject::Agent(agent(&other)?),
-        mode: marv_kernel::Mode::Send,
-        mutual: true,
-        expires_at_ms: None,
-        by: marv_kernel::RuleBy::Desktop,
-        created_at_ms: now_ms(),
-        label: format!("{} and {} message each other", title(&id), title(&other)),
-    };
-    let (rule_id, snapshot) = rule_store()?.add(rule).await.map_err(|e| e.to_string())?;
-    if let Some(log) = desktop.event_log() {
-        marv_session::kernel_events::log_created(log, rule_id, &snapshot);
+    let (one, two) = (marv_kernel::Subject::Agent(agent(&id)?), marv_kernel::Subject::Agent(agent(&other)?));
+    let store = rule_store()?;
+    let now = now_ms();
+    // Allowed already, from either chat: one rule is enough.
+    let covered = store.load().map_err(|e| e.to_string())?.rules.iter().any(|r| {
+        r.mode == marv_kernel::Mode::Send
+            && r.mutual
+            && r.expires_at_ms.is_none()
+            && r.live_at(now)
+            && ((r.from == one && r.to == two) || (r.from == two && r.to == one))
+    });
+    if !covered {
+        let rule = marv_kernel::NewRule {
+            from: one,
+            to: two,
+            mode: marv_kernel::Mode::Send,
+            mutual: true,
+            expires_at_ms: None,
+            by: marv_kernel::RuleBy::Desktop,
+            created_at_ms: now,
+            label: format!("{} and {} message each other", title(&id), title(&other)),
+        };
+        let (rule_id, snapshot) = store.add(rule).await.map_err(|e| e.to_string())?;
+        if let Some(log) = desktop.event_log() {
+            marv_session::kernel_events::log_created(log, rule_id, &snapshot);
+        }
     }
     desktop.live.sync_rules(&rule_covered(&desktop));
+    desktop.live.pair_by_rule(&id, &other);
     Ok(())
 }
 
@@ -5768,6 +5867,7 @@ pub fn run() {
             app.manage(std::sync::Arc::new(delegates::Delegations::default()));
             app.manage(Desktop {
                 store,
+                histories: histories::Histories::load(data.join("inbox-histories.json")),
                 live,
                 launch: Mutex::new(launch),
                 proposals: Mutex::new(HashMap::new()),
@@ -6003,6 +6103,7 @@ pub fn run() {
             mesh_rules,
             allow_folder,
             allow_chat_pair,
+            can_pair_chats,
             revoke_rule,
             board,
             board_post,

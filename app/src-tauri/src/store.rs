@@ -286,6 +286,11 @@ fn readable(path: &Path) -> Result<(), String> {
     }
 }
 
+/// `value` saved to `path`, whole and readable by the person only.
+pub fn write_private(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    write(path, value, true)
+}
+
 fn write(path: &Path, value: &impl Serialize, private: bool) -> Result<(), String> {
     use std::io::Write;
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

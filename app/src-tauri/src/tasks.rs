@@ -92,7 +92,7 @@ pub fn confirm(task: &mut Task, chat: &str, now: u64) -> Result<(), String> {
 
 /// Whether a chat's result may be confirmed, by its conversation (`said`; None: its agent's history isn't one Nebula
 /// can read, so it can't tell, and the person decides): only once its agent has answered.
-pub fn may_confirm(said: Option<&[crate::handoff::Said]>) -> Result<(), String> {
+pub fn may_confirm(said: Option<&crate::histories::Ended>) -> Result<(), String> {
     match said.map(crate::inbox::ending) {
         None | Some(crate::inbox::Ending::Done(_)) => Ok(()),
         Some(crate::inbox::Ending::Problem(why)) => Err(format!("Its agent stopped with an error, not a result: {why}")),
@@ -109,6 +109,7 @@ pub fn add(all: &mut Vec<Task>, task: Task) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::histories::Ended;
 
     fn task() -> Task {
         Task {
@@ -157,10 +158,10 @@ mod tests {
     fn only_an_answered_chat_is_confirmed() {
         use crate::handoff::{Said, Who};
         let said = |who, text: &str| Said { who, text: text.into() };
-        assert!(may_confirm(Some(&[])).is_err(), "a new chat, nothing said");
-        assert!(may_confirm(Some(&[said(Who::Person, "Fix it")])).is_err(), "the brief, not answered");
-        assert!(may_confirm(Some(&[said(Who::Person, "Fix it"), said(Who::Agent, "API Error: 529")])).is_err());
-        assert!(may_confirm(Some(&[said(Who::Person, "Fix it"), said(Who::Agent, "Fixed.")])).is_ok());
+        assert!(may_confirm(Some(&Ended::default())).is_err(), "a new chat, nothing said");
+        assert!(may_confirm(Some(&Ended::from(&[said(Who::Person, "Fix it")][..]))).is_err(), "the brief, not answered");
+        assert!(may_confirm(Some(&Ended::from(&[said(Who::Person, "Fix it"), said(Who::Agent, "API Error: 529")][..]))).is_err());
+        assert!(may_confirm(Some(&Ended::from(&[said(Who::Person, "Fix it"), said(Who::Agent, "Fixed.")][..]))).is_ok());
         assert!(may_confirm(None).is_ok(), "a history Nebula can't read: the person decides");
     }
 

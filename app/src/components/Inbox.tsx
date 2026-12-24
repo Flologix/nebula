@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type ChatRecord, desktop } from "../lib/backend";
-import { type AnswerState, type InboxGroup, type InboxItem, type InboxPreview, folderLabel, mailAgo, readKey, recentIds, runs, sentWords } from "../lib/board";
+import { type AnswerState, type InboxGroup, type InboxItem, type InboxPreview, LOADING_AGAIN, folderLabel, mailAgo, readKey, recentIds, runs, sentWords } from "../lib/board";
 import { harnessTitle } from "../lib/harness";
+import { PAIR_NOTE, usePair } from "../lib/pair";
 import { lastActive } from "../lib/places";
 
 /** Links in a message open in the browser, not over the inbox. */
@@ -58,6 +59,9 @@ const rankOf = (r: Row) => {
   return r.group.answers.some((a) => a.state === "waiting") ? 0 : r.group.answers.some((a) => a.state === "problem") ? 1 : 2;
 };
 
+/** The list as last seen, shown at once when Home opens again, while it's asked for anew. */
+let lastSeen: Row[] | null = null;
+
 /** How many rows a page holds: a screenful, with arrows to the next. */
 const PAGE = 10;
 
@@ -91,7 +95,9 @@ export function Inbox({
   home: string;
   onChat: (id: string) => void;
 }) {
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [rows, setRows] = useState<Row[] | null>(lastSeen);
+  /** Chats whose history is still being read: their rows come. */
+  const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   // The row being read, kept while it's open: answering or replying takes it off the list, and the pane stays to say
   // so until the person moves on.
@@ -117,8 +123,9 @@ export function Inbox({
           ];
           all.sort((a, b) => rankOf(a) - rankOf(b) || b.at - a.at);
           setRows(all);
+          setLoading(r.loading === true);
         },
-        () => setRows((i) => i ?? []),
+        () => (setRows((i) => i ?? []), setLoading(false)),
       ),
     [asked],
   );
@@ -127,6 +134,14 @@ export function Inbox({
     const timer = setInterval(() => document.visibilityState === "visible" && void reload(), 8_000);
     return () => clearInterval(timer);
   }, [reload]);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setInterval(() => void reload(), LOADING_AGAIN);
+    return () => clearInterval(timer);
+  }, [loading, reload]);
+  useEffect(() => {
+    lastSeen = rows;
+  }, [rows]);
   const act = async (key: string, action: () => Promise<unknown>) => {
     setBusy(key);
     setError(null);
@@ -194,7 +209,19 @@ export function Inbox({
       if (current && picked.has(current.key)) close();
       setPicked(new Set());
     });
-  if (!rows || (rows.length === 0 && !reading)) return null;
+  if (!rows?.length && !reading) {
+    // Nothing yet, or nothing at all: said only while it isn't known which.
+    if (asked && (!rows || loading))
+      return (
+        <section className="mail" aria-label="Inbox" aria-busy="true">
+          <header className="mail-head">
+            <h2 className="inbox-h">Inbox</h2>
+            <span className="faint small">Loading…</span>
+          </header>
+        </section>
+      );
+    return null;
+  }
   const cards = items.filter((it) => it.approval).length;
   const archivable = items.filter((it) => it.kind !== "approval").length + threads.length;
   const unread = list.filter((r) => !readOf(r)).length;
@@ -242,6 +269,7 @@ export function Inbox({
             )}
           </span>
         )}
+        {loading && <span className="faint small">Loading more…</span>}
         <span className="mail-pages faint small">
           {page * PAGE + 1}–{Math.min(list.length, page * PAGE + PAGE)} of {list.length}
           <button className="icon-btn" title="Newer" aria-label="Previous page" disabled={page === 0} onClick={() => setPage(page - 1)}>
@@ -495,6 +523,8 @@ function Reading({
     void load();
   }, [load]);
   const card = item.approval;
+  // A message to another of their chats: Allow covers the two from now on, as in the chat itself.
+  const pairTo = usePair(item.chat, card);
   const k = keyOf(item);
   const messages = preview?.messages ?? null;
   const send = async (text: string, cc: ChatRecord[]) => {
@@ -537,10 +567,25 @@ function Reading({
           <b>{card.title ?? "It asks"}</b>
           {card.agent ? <span className="faint"> · {card.agent}</span> : null}
           {(card.command || card.text) && <pre className="code inbox-detail">{card.command ? `$ ${card.command}` : card.text}</pre>}
+          {pairTo && <span className="faint small">{PAIR_NOTE}</span>}
           <div className="buttons">
-            <button className="btn primary" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "yes"))}>
+            <button
+              className="btn primary"
+              disabled={busy === k}
+              onClick={() =>
+                void act(k, async () => {
+                  if (pairTo) await desktop.allowChatPair(item.chat, pairTo);
+                  await desktop.inboxAnswer(item.chat, card.id, "yes");
+                })
+              }
+            >
               Allow
             </button>
+            {pairTo && (
+              <button className="btn" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "yes"))}>
+                Just this once
+              </button>
+            )}
             {!card.once && card.scope && (
               <button className="btn" disabled={busy === k} onClick={() => void act(k, () => desktop.inboxAnswer(item.chat, card.id, "always"))}>
                 Allow {card.scope} for this chat
