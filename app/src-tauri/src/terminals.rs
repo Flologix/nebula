@@ -900,7 +900,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap();
         // /dev/tty opens only for a session with a controlling terminal, which typing into it (TIOCSTI) needs.
-        let script = "trap 'stty size >> sizes' WINCH; (exec 3</dev/tty) 2>/dev/null && echo tty > tty; echo up > up; while :; do sleep 0.05; done";
+        // The trap only notes the signal: bash drops one that comes while the same trap still runs, so writing the size
+        // in it could miss the second resize.
+        let script = "trap new=1 WINCH; (exec 3</dev/tty) 2>/dev/null && echo tty > tty; echo up > up; \
+             while :; do if [ -n \"$new\" ]; then new=; stty size >> sizes; fi; sleep 0.05; done";
         let argv = [
             "bwrap",
             "--ro-bind",
