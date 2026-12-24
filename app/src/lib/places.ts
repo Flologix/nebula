@@ -58,6 +58,20 @@ export const PLACES: { id: Exclude<Place, "settings">; label: string; title: str
   { id: "activity", label: "Activity", title: "Every agent on this computer and what it's doing" },
 ];
 
+/** Ctrl+K's pages: each with the words that find it. */
+const PAGES: { id: Place; label: string; what: string; words: string }[] = [
+  ...PLACES.map((p) => ({ id: p.id as Place, label: p.label, what: p.title, words: "" })),
+  { id: "teams", label: "Teams", what: "Chats that work together: a lead and helpers", words: "wake messages connections" },
+  { id: "apps", label: "Apps", what: "Connected apps, devices and permissions", words: "devices permissions" },
+  { id: "settings", label: "Settings", what: "Account, agents, model, spending, appearance", words: "wake theme account agents model spending" },
+];
+
+/** The pages `query` starts to name (two letters on). */
+export function findPages(query: string) {
+  const q = query.trim().toLowerCase();
+  return q.length < 2 ? [] : PAGES.filter((p) => `${p.label} ${p.words}`.toLowerCase().split(" ").some((w) => w.startsWith(q)));
+}
+
 export function isPlace(value: unknown): value is Place {
   // Teams and Apps aren't in the bar (the folder tree and Settings open them) but are places still.
   return typeof value === "string" && (["settings", "teams", "apps"].includes(value) || PLACES.some((p) => p.id === value));

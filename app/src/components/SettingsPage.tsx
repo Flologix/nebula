@@ -1,3 +1,5 @@
+import { say } from "../lib/dialog";
+import { WakeSetting } from "./WakeSetting";
 import { GitHubCard } from "./GitHub";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
@@ -221,6 +223,7 @@ export function SettingsPage({
     harnesses: (
       <>
         <Harnesses />
+        {config && <WakeSetting config={config} onChange={(wake) => void desktop.setMarvConfig({ meshWake: wake }).then(setConfig, (e) => void say(String(e), { title: "Nebula", kind: "error" }))} />}
       </>
     ),
     model: (
@@ -296,7 +299,7 @@ export function SettingsPage({
             </button>
           </div>
         </details>
-        {config?.problem && <p className="settings-message error">Your Marv settings file isn't used: {config.problem}</p>}
+        {config?.problem && <p className="settings-message error">Marv's settings file (~/.marv/config.json) isn't used: {config.problem}</p>}
         {said("model")}
       </>
     ),

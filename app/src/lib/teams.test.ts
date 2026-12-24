@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   type RoleShape,
   addMember,
+  alongside,
   boundsSummary,
   changeRole,
   chatName,
@@ -11,6 +12,7 @@ import {
   lastReport,
   membersFor,
   parseWrites,
+  plainLine,
   processUrl,
   replyAfterLastUser,
   roleDoes,
@@ -209,4 +211,23 @@ test("a team member gets at least 300 steps, never past 500", () => {
   assert.equal(teamSteps(400), 400);
   assert.equal(teamSteps(900), 500);
   assert.equal(specOf("web", [], { worktrees: false, readChats: true, keepWorking: false }, { model: "m", maxSteps: 100, yolo: true }).maxSteps, 300);
+});
+
+test("a report's Markdown reads as plain words, and code names keep their underscores and dashes", () => {
+  assert.equal(plainLine("done: **Fixed** `board_post` in [PR 36](https://x.y/36)"), "done: Fixed board_post in PR 36");
+  assert.equal(plainLine("done: ## Result - one-off - two * three"), "done: Result one-off two three");
+  assert.equal(plainLine("| a | b | |---|---| | 1 | 2 |"), "a b 1 2");
+});
+
+test("chats added to a team's folder later are listed beside it", () => {
+  const chat = (id: string, folder: string, more = {}) => ({ id, folder, ...more });
+  const chats = [
+    chat("lead", "/p", { team: { name: "web" } }),
+    chat("later", "/p"),
+    chat("old", "/p", { archived: true }),
+    chat("other", "/q"),
+    chat("second", "/p", { team: { name: "api" } }),
+  ];
+  assert.deepEqual(alongside(["lead"], chats).map((c) => c.id), ["later"]);
+  assert.deepEqual(alongside([], chats), []);
 });

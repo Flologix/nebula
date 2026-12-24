@@ -548,7 +548,7 @@ export function Permissions() {
               {(rules?.rules ?? []).map((r) => (
                 <li key={r.id}>
                   rule {r.id}: {r.from} {r.mutual ? "⇄" : "→"} {r.to} · {r.mode === "read" ? "may read chats" : "may message"} ·{" "}
-                  {r.untilQuit ? "until Marv quits" : r.expiresAtMs === null ? "until revoked" : `until ${new Date(r.expiresAtMs).toLocaleString()}`}{" "}
+                  {r.untilQuit ? "until Nebula quits" : r.expiresAtMs === null ? "until revoked" : `until ${new Date(r.expiresAtMs).toLocaleString()}`}{" "}
                   <button className="icon-btn danger" title="Revoke" onClick={() => void revoke({ kind: "rule", id: r.id }, `rule ${r.id}`)}>
                     ×
                   </button>
@@ -564,7 +564,7 @@ export function Permissions() {
               {(grants?.grants ?? []).map((g) => (
                 <li key={g.id}>
                   grant {g.id}: {g.title || g.folder} · {grantSpend(g)} ·{" "}
-                  {g.untilQuit ? "until Marv quits" : g.expiresAtMs === null ? "until revoked" : `until ${new Date(g.expiresAtMs).toLocaleString()}`}{" "}
+                  {g.untilQuit ? "until Nebula quits" : g.expiresAtMs === null ? "until revoked" : `until ${new Date(g.expiresAtMs).toLocaleString()}`}{" "}
                   <button className="icon-btn danger" title="Revoke" onClick={() => void revoke({ kind: "grant", id: g.id }, `grant ${g.id}`)}>
                     ×
                   </button>

@@ -4330,6 +4330,10 @@ struct TeamList {
     problems: Vec<String>,
     /// The teams started in this folder.
     here: Vec<teams::TeamHere>,
+    /// The rules that belong to this folder, a team's or not: Advanced opens on one of these.
+    folder_rules: Vec<u64>,
+    /// Every chat under this folder may message the others already ([`works_together`]).
+    works_together: bool,
     /// The folder has a `.marv/team.md` (loaded or not): "Save as team file" asks before replacing it.
     has_file: bool,
     /// `mesh.wake` now ("on", "off", "rules"): the dialog says what Start team changes before the click.
@@ -4361,6 +4365,10 @@ fn list_teams(desktop: State<'_, Desktop>, folder: String) -> Result<TeamList, S
         teams: entries,
         problems: problems.iter().map(|p| marv_core::printable(p)).collect(),
         here: teams_in(&desktop, &dir),
+        folder_rules: marv_session::paths::real_folder(&dir)
+            .map(|dir| folder_rules(&desktop, &dir).into_iter().filter(|r| r.2 == dir).map(|r| r.0).collect())
+            .unwrap_or_default(),
+        works_together: works_together(&dir),
         has_file: teams::present(&dir, ".marv/team.md"),
         role_files: role_files(&dir),
         mesh_wake: match marv_config::read(&marv_dir()).mesh_wake {
@@ -4385,9 +4393,8 @@ fn role_files(dir: &std::path::Path) -> Vec<String> {
     names
 }
 
-/// The teams started in `dir` (its chats' records and its rules' labels).
-fn teams_in(desktop: &Desktop, dir: &std::path::Path) -> Vec<teams::TeamHere> {
-    let Ok(dir) = marv_session::paths::real_folder(dir) else { return Vec::new() };
+/// The live folder rules, each with the folder it belongs to as `dir` sees it (id, label, folder).
+fn folder_rules(desktop: &Desktop, dir: &std::path::Path) -> Vec<(u64, String, PathBuf)> {
     let now = now_ms();
     let worktrees: Vec<(PathBuf, PathBuf)> = desktop
         .chats()
@@ -4397,19 +4404,38 @@ fn teams_in(desktop: &Desktop, dir: &std::path::Path) -> Vec<teams::TeamHere> {
             Some((check_root(&wt.dir).ok()?, marv_session::paths::real_folder(c.folder.as_ref()).ok()?))
         })
         .collect();
-    let rules: Vec<(u64, String, PathBuf)> = rule_store()
+    rule_store()
         .and_then(|s| s.load().map_err(|e| e.to_string()))
         .map(|s| s.rules)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.live_at(now))
-        .filter_map(|r| match &r.from {
-            marv_kernel::Subject::Folder(scope) => Some((r.id.0, r.label.clone(), scope.path().to_path_buf())),
-            marv_kernel::Subject::Agent(_) => None,
+        .filter_map(|r| match (&r.from, &r.to) {
+            // A rule made for a member's worktree belongs to the team of the chat that works there.
+            (marv_kernel::Subject::Folder(from), marv_kernel::Subject::Folder(to)) => {
+                Some((r.id.0, r.label.clone(), teams::rule_home_for(dir, from.path(), to.path(), &worktrees)))
+            }
+            _ => None,
         })
-        // A rule made for a member's worktree belongs to the team of the chat that works there.
-        .map(|(id, label, path)| (id, label, teams::rule_home(&path, &worktrees)))
-        .collect();
+        .collect()
+}
+
+/// Whether the person already lets every chat under `dir` message the others: a second rule would add nothing.
+fn works_together(dir: &std::path::Path) -> bool {
+    let Ok(dir) = marv_session::paths::real_folder(dir) else { return false };
+    let now = now_ms();
+    let covers = |s: &marv_kernel::Subject| matches!(s, marv_kernel::Subject::Folder(f) if dir.starts_with(f.path()));
+    rule_store().and_then(|s| s.load().map_err(|e| e.to_string())).is_ok_and(|s| {
+        s.rules
+            .iter()
+            .any(|r| r.mode == marv_kernel::Mode::Send && r.mutual && r.live_at(now) && covers(&r.from) && covers(&r.to))
+    })
+}
+
+/// The teams started in `dir` (its chats' records and its rules' labels).
+fn teams_in(desktop: &Desktop, dir: &std::path::Path) -> Vec<teams::TeamHere> {
+    let Ok(dir) = marv_session::paths::real_folder(dir) else { return Vec::new() };
+    let rules = folder_rules(desktop, &dir);
     let chats: Vec<(String, PathBuf, Option<String>)> = desktop
         .chats()
         .into_iter()
